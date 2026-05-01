@@ -1,0 +1,25 @@
+# Node
+node_modules/
+*.log
+.npm/
+
+# Build
+dist/
+*.tsbuildinfo
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Env
+.env
+.env.local
+!.env.example
+
+# npm
+.npmrc
+!.npmrc.example

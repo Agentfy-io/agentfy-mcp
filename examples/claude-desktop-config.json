@@ -1,0 +1,19 @@
+{
+  "_comment_1": "Drop this fragment into your MCP client's config file (e.g. on macOS for Claude",
+  "_comment_2": "Desktop: ~/Library/Application Support/Claude/claude_desktop_config.json). Replace",
+  "_comment_3": "the placeholder below with a real API key minted from the Agentfy dashboard's",
+  "_comment_4": "Settings → API Keys page — the key must have the \"Expose over MCP\" toggle ON.",
+  "mcpServers": {
+    "agentfy": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "agentfy-mcp-server",
+        "--api-key",
+        "your-key-from-the-dashboard",
+        "--dashboard-url",
+        "https://app.agentfy.io"
+      ]
+    }
+  }
+}

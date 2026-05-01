@@ -1,0 +1,53 @@
+{
+  "name": "agentfy-mcp-server",
+  "version": "5.0.0",
+  "description": "Open-source MCP bridge for the Agentfy cloud platform — controls remote iOS devices from Claude Desktop / Cursor / Cline / any MCP-aware client.",
+  "type": "module",
+  "bin": {
+    "agentfy-mcp-server": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "examples"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "npm run clean && npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.50",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ios",
+    "device-farm",
+    "automation",
+    "claude",
+    "claude-desktop",
+    "agentfy"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Agentfy-io/agentfy-mcp.git"
+  },
+  "homepage": "https://agentfy.io",
+  "bugs": {
+    "url": "https://github.com/Agentfy-io/agentfy-mcp/issues"
+  }
+}
