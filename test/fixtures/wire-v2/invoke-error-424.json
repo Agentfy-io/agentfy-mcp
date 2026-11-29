@@ -1,0 +1,34 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/mcp/v2/invoke/tool_a",
+    "headers": { "x-agentfy-catalog": "{{hash}}" },
+    "body": { "args": { "device_id": "d-test" } }
+  },
+  "response": {
+    "status": 424,
+    "body": {
+      "success": false,
+      "error": "device.capability_missing",
+      "error_code": "device.capability_missing",
+      "message": "tool_a needs Agentfy iOS 4.8.0+ on d-test (running 4.7.5). Hint: update the Agentfy app on the device.",
+      "hint": "update the Agentfy app on the device.",
+      "retryable": false,
+      "details": {
+        "capability": "input.gesture",
+        "daemon_version": "4.7.5",
+        "min_daemon_version": "4.8.0",
+        "reason": "daemon_too_old"
+      }
+    }
+  },
+  "expected_mcp_result": {
+    "isError": true,
+    "content": [
+      {
+        "type": "text",
+        "text": "[device.capability_missing] tool_a needs Agentfy iOS 4.8.0+ on d-test (running 4.7.5). Hint: update the Agentfy app on the device."
+      }
+    ]
+  }
+}

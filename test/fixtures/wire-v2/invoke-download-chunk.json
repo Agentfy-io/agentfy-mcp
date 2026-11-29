@@ -1,0 +1,72 @@
+{
+  "invokes": [
+    {
+      "body": { "args": { "device_id": "d-test", "path": "f.bin" } },
+      "response": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": {
+            "path": "f.bin",
+            "offset": 0,
+            "length": 65536,
+            "size": 100000
+          },
+          "mcp": {
+            "v": 1,
+            "content": [],
+            "blob": {
+              "data_b64": "{{chunk:0:65536}}",
+              "offset": 0,
+              "length": 65536,
+              "total_bytes": 100000,
+              "eof": false,
+              "file_name": "f.bin",
+              "mime_type": "application/octet-stream"
+            },
+            "next": { "args": { "offset": 65536, "expect_size": 100000 } }
+          }
+        }
+      }
+    },
+    {
+      "body": {
+        "args": {
+          "device_id": "d-test",
+          "path": "f.bin",
+          "offset": 65536,
+          "expect_size": 100000
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": {
+            "path": "f.bin",
+            "offset": 65536,
+            "length": 34464,
+            "size": 100000
+          },
+          "mcp": {
+            "v": 1,
+            "content": [],
+            "blob": {
+              "data_b64": "{{chunk:65536:34464}}",
+              "offset": 65536,
+              "length": 34464,
+              "total_bytes": 100000,
+              "eof": true,
+              "file_name": "f.bin",
+              "mime_type": "application/octet-stream",
+              "sha256": "{{sha:100000}}"
+            },
+            "next": null
+          }
+        }
+      }
+    }
+  ],
+  "expected_saved_file": "f.bin.bin",
+  "expected_first_text_prefix": "Saved f.bin.bin (100000 bytes, sha256 "
+}

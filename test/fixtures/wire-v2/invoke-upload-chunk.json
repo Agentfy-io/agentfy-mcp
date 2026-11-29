@@ -1,0 +1,99 @@
+{
+  "invokes": [
+    {
+      "body": {
+        "args": {
+          "device_id": "d-test",
+          "data_b64": "{{chunk:0:65536}}",
+          "offset": 0,
+          "total_bytes": 100000,
+          "final": false,
+          "upload_id": "<sha256hex(sha + ':' + canonicalJSON({device_id:'d-test'})).slice(0,32)>",
+          "source_name": "f.bin",
+          "sha256": "{{sha:100000}}"
+        }
+      },
+      "rest_body": {
+        "upload_id": "<same>",
+        "path": "f.bin",
+        "offset": 0,
+        "total_bytes": 100000,
+        "data_b64": "{{chunk:0:65536}}",
+        "final": false,
+        "sha256": "{{sha:100000}}"
+      },
+      "rest_reply": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": { "complete": false, "next_offset": 65536 }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": { "received": 65536, "total_bytes": 100000 },
+          "mcp": {
+            "v": 1,
+            "content": [
+              { "type": "text", "text": "uploaded 65536/100000 bytes" }
+            ],
+            "blob": null,
+            "next": { "local_offset": 65536 }
+          }
+        }
+      }
+    },
+    {
+      "body": {
+        "args": {
+          "device_id": "d-test",
+          "data_b64": "{{chunk:65536:34464}}",
+          "offset": 65536,
+          "total_bytes": 100000,
+          "final": true,
+          "upload_id": "<same>",
+          "source_name": "f.bin",
+          "sha256": "{{sha:100000}}"
+        }
+      },
+      "rest_reply": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": {
+            "complete": true,
+            "path": "f.bin",
+            "absolute_path": "/var/mobile/Documents/Agentfy/uploads/f.bin",
+            "bytes": 100000,
+            "sha256": "{{sha:100000}}"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "data": {
+            "path": "f.bin",
+            "absolute_path": "/var/mobile/Documents/Agentfy/uploads/f.bin",
+            "bytes": 100000,
+            "sha256": "{{sha:100000}}"
+          },
+          "mcp": {
+            "v": 1,
+            "content": [
+              {
+                "type": "text",
+                "text": "Uploaded f.bin (100000 bytes) to sandbox path `f.bin` — pass this path to demo_import or demo_download."
+              }
+            ],
+            "blob": null,
+            "next": null
+          }
+        }
+      }
+    }
+  ]
+}

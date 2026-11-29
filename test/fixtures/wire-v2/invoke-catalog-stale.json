@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/mcp/v2/invoke/tool_a",
+    "headers": { "x-agentfy-catalog": "0000000000000000" },
+    "body": { "args": { "device_id": "d-test" } }
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "success": false,
+      "error": "mcp.catalog_stale",
+      "error_code": "mcp.catalog_stale",
+      "message": "The tool list changed; refresh the catalogue.",
+      "retryable": true,
+      "details": { "catalog_hash": "{{hash}}" }
+    }
+  },
+  "expected_requests": ["GET /api/mcp/tools", "POST /api/mcp/v2/invoke/tool_a"]
+}
