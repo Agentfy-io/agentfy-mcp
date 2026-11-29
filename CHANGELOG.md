@@ -31,7 +31,7 @@ The bridge learns to show device screens, transfer files and keep its tool list 
 
 - `@modelcontextprotocol/sdk` ^1.32.2 (still the only runtime dependency).
 - Error results read `[code] message`, plus `Hint: …` and `(retryable)` when the dashboard sends them; bridge-side errors use `bridge.*` codes.
-- Docker image: `node:22-alpine`, runs as the `node` user, `CMD ["node", "dist/index.js"]`.
+- Docker image: `node:22-alpine`, runs as the `node` user, `CMD ["node", "dist/index.js"]`; downloads are off unless you mount a folder and pass `-e AGENTFY_NO_DOWNLOAD=0` (files saved inside the container would be lost when it exits).
 - Example configs use environment variables instead of command-line flags.
 
 ## 5.0.0

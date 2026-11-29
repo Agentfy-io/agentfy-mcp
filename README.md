@@ -94,7 +94,7 @@ Separate several folders with `:` (macOS, Linux) or `;` (Windows), or repeat `--
 
 Before each upload the bridge asks you to confirm in the client when the client supports it (`AGENTFY_CONFIRM_UPLOADS=auto`, the default). `always` refuses uploads when the client cannot ask; `never` skips the question.
 
-**Downloads are on by default** and go to `~/Downloads/agentfy-mcp` (created on the first download, readable only by you). Change the folder with `AGENTFY_DOWNLOAD_DIR`, or turn downloads off with `AGENTFY_NO_DOWNLOAD=1`. Existing files are never overwritten (`name (1).ext`, …); file types outside a short list of media, text and data formats get an extra `.bin` extension so nothing executable or auto-extracting lands on your disk; on Windows, downloads carry the "downloaded from the internet" mark.
+**Downloads are on by default** (except in the [Docker](#docker) image) and go to `~/Downloads/agentfy-mcp` (created on the first download, readable only by you). Change the folder with `AGENTFY_DOWNLOAD_DIR`, or turn downloads off with `AGENTFY_NO_DOWNLOAD=1`. Existing files are never overwritten (`name (1).ext`, …); file types outside a short list of media, text and data formats get an extra `.bin` extension so nothing executable or auto-extracting lands on your disk; on Windows, downloads carry the "downloaded from the internet" mark.
 
 Files are limited to 200 MB each (`--max-file-mb` lowers it) and downloads to 2 GiB per bridge run. Older Agentfy iOS apps allow smaller transfers; the dashboard tells you when a device needs an update. Large transfers are resumable: when a transfer pauses to stay within the client's time limit, calling the same tool again with the same arguments continues where it stopped.
 
@@ -203,7 +203,9 @@ docker build -t agentfy-mcp-server .
 }
 ```
 
-For local files, mount folders and point the bridge at the mount points, e.g. `-v /Users/you/agentfy-share:/share:ro -e AGENTFY_ALLOW_DIRS=/share` and `-v /Users/you/Downloads/agentfy-mcp:/downloads -e AGENTFY_DOWNLOAD_DIR=/downloads`. The container runs as the unprivileged `node` user; on Linux add `--user "$(id -u):$(id -g)"` so it can write to the mounted download folder.
+For uploads, mount a folder and point the bridge at the mount point, e.g. `-v /Users/you/agentfy-share:/share:ro -e AGENTFY_ALLOW_DIRS=/share`.
+
+**Downloads are off in the image** (`AGENTFY_NO_DOWNLOAD=1`): without a mounted folder, files would be saved inside the container and lost when it exits (`--rm`). To turn them on, mount a download folder and add `-e AGENTFY_NO_DOWNLOAD=0 -v /Users/you/Downloads/agentfy-mcp:/downloads -e AGENTFY_DOWNLOAD_DIR=/downloads` to `args`, before the image name. The container runs as the unprivileged `node` user; on Linux also add `--user "$(id -u):$(id -g)"` so it can write to the mounted folder.
 
 ## Migrating from 5.x to 6.0
 

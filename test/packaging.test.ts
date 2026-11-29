@@ -34,6 +34,21 @@ describe("Dockerfile (stdio only)", () => {
     assert.ok(instructions.includes("COPY scripts ./scripts"));
     assert.ok(instructions.includes("COPY src ./src"));
   });
+
+  test("the production stage turns downloads off (they would stay in the container)", () => {
+    const start = instructions.findIndex((l) =>
+      /^FROM \S+ AS production$/i.test(l),
+    );
+    assert.ok(start >= 0, "a production stage");
+    const end = instructions.findIndex(
+      (l, i) => i > start && l.startsWith("FROM "),
+    );
+    const production = instructions.slice(
+      start,
+      end < 0 ? instructions.length : end,
+    );
+    assert.ok(production.includes("ENV AGENTFY_NO_DOWNLOAD=1"));
+  });
 });
 
 describe("example client configs", () => {

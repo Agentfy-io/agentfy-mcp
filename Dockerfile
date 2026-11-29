@@ -14,7 +14,14 @@
 #
 # Local files: mount a folder and point the bridge at it, e.g.
 #   -v "$HOME/agentfy-share:/share:ro" -e AGENTFY_ALLOW_DIRS=/share
+#
+# Downloads are off in this image (AGENTFY_NO_DOWNLOAD=1 below): without
+# a mounted folder they would be saved inside the container and lost when
+# it exits. To turn them on, mount a host folder:
+#   -e AGENTFY_NO_DOWNLOAD=0
 #   -v "$HOME/Downloads/agentfy-mcp:/downloads" -e AGENTFY_DOWNLOAD_DIR=/downloads
+# On Linux also pass --user "$(id -u):$(id -g)" so the bridge can write
+# to the mounted folder.
 
 # ─── Build ─────────────────────────────────────────────────────────
 FROM node:22-alpine AS build
@@ -30,6 +37,7 @@ RUN npm run build
 FROM node:22-alpine AS production
 WORKDIR /app
 ENV NODE_ENV=production
+ENV AGENTFY_NO_DOWNLOAD=1
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
   && npm cache clean --force

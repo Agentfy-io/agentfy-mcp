@@ -194,10 +194,14 @@ describe("caps reflect flags", () => {
     DASHBOARD_URL: "https://dash.example.test",
     DASHBOARD_API_KEY: "k",
   };
-  const capsFor = (argv: string[], allowDir?: string): BridgeCap[] => {
+  const capsFor = (
+    argv: string[],
+    allowDir?: string,
+    extraEnv: NodeJS.ProcessEnv = {},
+  ): BridgeCap[] => {
     const r = parseArgs(
       allowDir ? [...argv, "--allow-dir", allowDir] : argv,
-      env,
+      { ...env, ...extraEnv },
       "/home/nobody",
     );
     if (r.kind !== "run") throw new Error("expected run");
@@ -222,6 +226,19 @@ describe("caps reflect flags", () => {
   });
   test("--no-download drops local-write-v1", () => {
     assert.deepEqual(capsFor(["--no-download"]), ["wire-v2", "content-v1"]);
+  });
+  test("AGENTFY_NO_DOWNLOAD=1 (the Docker image) drops local-write-v1; =0 turns it back on", () => {
+    assert.deepEqual(capsFor([], undefined, { AGENTFY_NO_DOWNLOAD: "1" }), [
+      "wire-v2",
+      "content-v1",
+    ]);
+    assert.deepEqual(
+      capsFor([], undefined, {
+        AGENTFY_NO_DOWNLOAD: "0",
+        AGENTFY_DOWNLOAD_DIR: "/downloads",
+      }),
+      ["wire-v2", "content-v1", "local-write-v1"],
+    );
   });
   test("an accepted --allow-dir adds local-read-v1", async () => {
     const { mkdtempSync, realpathSync, rmSync } = await import("node:fs");
