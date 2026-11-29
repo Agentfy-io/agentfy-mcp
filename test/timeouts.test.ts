@@ -13,7 +13,13 @@ import {
 import type { LocalFilesConfig } from "../src/config.js";
 import type { BridgeCap, RequestOptions } from "../src/http.js";
 import {
+  RESUME_OFFSET_TTL_MS,
+  RESUME_OFFSETS_MAX,
+  ResumeOffsets,
+} from "../src/invoke.js";
+import {
   downloadTool,
+  READ_SPEC,
   uploadTool,
   v2Body,
   v2Tool,
@@ -288,14 +294,16 @@ describe("--max-call-s", () => {
   let clock = 0;
   const now = () => clock;
 
-  test("pauses a slow upload with the resumable text; the next call finishes it", async () => {
+  test("pauses a slow upload with the resumable text; the next call continues at the acknowledged offset", async () => {
     clock = 0;
     const sink = new UploadSink();
     dash.invoke = (req) => {
       clock += 1000;
       return sink.handler(req);
     };
-    const b = await start({ maxCallS: 2.5, testing: { now } });
+    // 3 s budget, 1 s per chunk: after one chunk 1 s + 1.5 × 1 s ≤ 3 s,
+    // after two 2 s + 1.5 × 1 s > 3 s.
+    const b = await start({ maxCallS: 3, testing: { now } });
     const call = () =>
       b.mcp.callTool({
         name: "demo_upload",
@@ -306,32 +314,29 @@ describe("--max-call-s", () => {
     assert.deepEqual(texts(r), [
       "Transferred 131072 of 300000 bytes; paused to stay within the client's time limit. Call demo_upload again with the same arguments to continue.",
     ]);
-    assert.equal(sink.calls.length, 2);
+    assert.deepEqual(
+      sink.calls.map((c) => c.offset),
+      [0, 65536],
+    );
 
-    // Each repeated call: offset 0 is answered with the staged offset
-    // (1 s), one more chunk fits (1 s), then 2 s + 1.5 × 1 s > 2.5 s.
-    for (const [paused, offsets] of [
-      [196608, [0, 131072]],
-      [262144, [0, 196608]],
-    ] as const) {
-      sink.calls.length = 0;
-      clock = 0;
-      const again = await call();
-      assert.match(
-        texts(again)[0] ?? "",
-        new RegExp(`^Transferred ${paused} of 300000 bytes; paused`),
-      );
-      assert.deepEqual(
-        sink.calls.map((c) => c.offset),
-        offsets,
-      );
-    }
+    // The repeated call starts at the offset the dashboard acknowledged:
+    // no chunk 0 is re-sent to learn it.
+    sink.calls.length = 0;
+    const again = await call();
+    assert.match(
+      texts(again)[0] ?? "",
+      /^Transferred 262144 of 300000 bytes; paused/,
+    );
+    assert.deepEqual(
+      sink.calls.map((c) => c.offset),
+      [131072, 196608],
+    );
     sink.calls.length = 0;
     const done = await call();
     assert.match(texts(done)[0] ?? "", /^Uploaded f\.bin /);
     assert.deepEqual(
       sink.calls.map((c) => c.offset),
-      [0, 262144],
+      [262144],
     );
     assert.deepEqual(sink.completed.get("f.bin"), syntheticBytes(300000));
   });
@@ -392,5 +397,139 @@ describe("--max-call-s", () => {
       fs.readFileSync(path.join(dl, "f.bin.bin")),
       syntheticBytes(300000),
     );
+  });
+});
+
+describe("upload resume across calls (C3.1)", () => {
+  // The mock dashboard advances this fake monotonic clock per reply.
+  let clock = 0;
+  const now = () => clock;
+  let sink: UploadSink;
+  const call = (b: TestBridge) =>
+    b.mcp.callTool({
+      name: "demo_upload",
+      arguments: { device_id: "d", local_path: "f.bin" },
+    });
+  const offsets = () => sink.calls.map((c) => c.offset);
+  const pausedAt = (r: unknown): number => {
+    const m = /^Transferred (\d+) of \d+ bytes; paused/.exec(texts(r)[0] ?? "");
+    assert.ok(m, texts(r)[0]);
+    return Number(m[1]);
+  };
+
+  beforeEach(() => {
+    clock = 0;
+    sink = new UploadSink();
+    // One chunk exchange takes 4.5 s of a 10 s budget (> 40 %).
+    dash.invoke = (req) => {
+      clock += 4500;
+      return sink.handler(req);
+    };
+  });
+
+  test("every repeated call adds at least one chunk and the upload completes", async () => {
+    // Regression: a repeated call re-sent chunk 0 to learn the staged
+    // offset, then paused before sending new bytes, on every call.
+    const CHUNK = 2_097_152;
+    const size = 9 * 1024 * 1024;
+    tools = [uploadTool("demo_upload", { ...READ_SPEC, chunk_bytes: CHUNK })];
+    fs.writeFileSync(path.join(root, "f.bin"), syntheticBytes(size));
+    const b = await start({ maxCallS: 10, testing: { now } });
+    const staged = () => [...sink.staged.values()][0]?.length ?? 0;
+    for (let i = 1; i <= 4; i++) {
+      sink.calls.length = 0;
+      const r = await call(b);
+      assert.equal(pausedAt(r), i * CHUNK, `call ${i}`);
+      assert.equal(staged(), i * CHUNK, `call ${i} staged`);
+      assert.deepEqual(offsets(), [(i - 1) * CHUNK], `call ${i} offsets`);
+    }
+    sink.calls.length = 0;
+    const done = await call(b);
+    assert.match(texts(done)[0] ?? "", /^Uploaded f\.bin /);
+    assert.deepEqual(offsets(), [4 * CHUNK]);
+    assert.deepEqual(sink.completed.get("f.bin"), syntheticBytes(size));
+  });
+
+  test("a fresh bridge process probes once, then still sends one new chunk", async () => {
+    const first = await start({ maxCallS: 10, testing: { now } });
+    assert.equal(pausedAt(await call(first)), 65536);
+    assert.equal(pausedAt(await call(first)), 131072);
+    await first.close();
+    bridge = undefined;
+
+    const fresh = await start({ maxCallS: 10, testing: { now } });
+    sink.calls.length = 0;
+    const r = await call(fresh);
+    // Offset 0 is answered with the staged 131072 (no bytes accepted, so
+    // no pause yet), then one chunk is accepted.
+    assert.deepEqual(offsets(), [0, 131072]);
+    assert.equal(pausedAt(r), 196608);
+  });
+
+  test("a remembered offset the dashboard lost is corrected (staging evicted → 0)", async () => {
+    const b = await start({ maxCallS: 10, testing: { now } });
+    await call(b);
+    await call(b);
+    sink.staged.clear();
+    sink.calls.length = 0;
+    const r = await call(b);
+    assert.deepEqual(offsets(), [131072, 0]);
+    assert.equal(pausedAt(r), 65536);
+    sink.calls.length = 0;
+    await call(b);
+    assert.deepEqual(offsets(), [65536]);
+  });
+
+  test("a remembered offset expires after the staging TTL", async () => {
+    const b = await start({ maxCallS: 10, testing: { now } });
+    await call(b);
+    await call(b);
+    clock += RESUME_OFFSET_TTL_MS + 1;
+    sink.calls.length = 0;
+    const r = await call(b);
+    assert.deepEqual(offsets(), [0, 131072]);
+    assert.equal(pausedAt(r), 196608);
+  });
+
+  test("a protocol error forgets the remembered offset", async () => {
+    const b = await start({ maxCallS: 10, testing: { now } });
+    await call(b);
+    await call(b);
+    sink.tamper = () => ({
+      json: {
+        success: true,
+        data: {},
+        mcp: { v: 1, content: [], next: { local_offset: 999999 } },
+      },
+    });
+    const bad = await call(b);
+    assert.match(
+      texts(bad)[0] ?? "",
+      /^\[bridge\.protocol_error\] the dashboard sent an invalid upload offset/,
+    );
+    sink.tamper = undefined;
+    sink.calls.length = 0;
+    await call(b);
+    assert.equal(offsets()[0], 0);
+  });
+
+  test("ResumeOffsets: LRU-bounded, entries expire after their last update", () => {
+    let t = 0;
+    const r = new ResumeOffsets(() => t);
+    for (let i = 0; i <= RESUME_OFFSETS_MAX; i++) r.set(`id${i}`, i);
+    assert.equal(r.size, RESUME_OFFSETS_MAX);
+    assert.equal(r.get("id0"), undefined, "least recently used dropped");
+    assert.equal(r.get("id1"), 1); // now the most recently used
+    r.set("extra", 7);
+    assert.equal(r.get("id2"), undefined);
+    assert.equal(r.get("id1"), 1);
+    t = RESUME_OFFSET_TTL_MS;
+    assert.equal(r.get("id1"), 1);
+    r.set("id3", 30); // an update restarts its lifetime
+    t = RESUME_OFFSET_TTL_MS + 1;
+    assert.equal(r.get("id1"), undefined);
+    assert.equal(r.get("id3"), 30);
+    r.delete("id3");
+    assert.equal(r.get("id3"), undefined);
   });
 });

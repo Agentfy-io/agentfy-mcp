@@ -587,9 +587,10 @@ describe("C3.1 upload loop", () => {
     sink.calls.length = 0;
     const second = await upload({ local_path: "big.bin" });
     assert.equal(second.isError, undefined);
+    // The bridge remembers the acknowledged offset: no chunk-0 probe.
     assert.deepEqual(
       sink.calls.map((c) => c.offset),
-      [0, 65536, 131072, 196608],
+      [65536, 131072, 196608],
     );
     const ids = new Set(sink.calls.map((c) => c.upload_id));
     assert.equal(ids.size, 1);

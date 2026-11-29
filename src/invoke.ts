@@ -4,8 +4,11 @@
 //   plain tools     one invoke (+ one silent retry after a stale list),
 //                   rendered per C4.3; a progress heartbeat every 10 s
 //   mode:"read"     confine → size cap → confirm → sha256 → chunk loop
-//                   following `mcp.next.local_offset`; pauses between
-//                   chunks to stay inside --max-call-s
+//                   following `mcp.next.local_offset`, starting at the
+//                   offset the dashboard last acknowledged for the same
+//                   upload_id in this process; pauses between chunks to
+//                   stay inside --max-call-s, but only after a chunk was
+//                   accepted in this call (every call makes progress)
 //   mode:"write"    resume from the sidecar → blob loop following
 //                   `mcp.next.args`; part file kept on timeout, removed
 //                   on protocol errors and cancellation
@@ -91,6 +94,10 @@ export const PROGRESS_INTERVAL_MS = 10_000;
 export const MAX_BLOB_BASE64 = 3_145_728;
 /** C4.2: `next.args` carries at most this many primitive values. */
 export const MAX_NEXT_ARGS = 8;
+/** C3.1 warm resume: uploads whose acknowledged offset is remembered. */
+export const RESUME_OFFSETS_MAX = 32;
+/** C3.1 warm resume: how long an offset is remembered (the staging TTL). */
+export const RESUME_OFFSET_TTL_MS = 600_000;
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const NEXT_ARG_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -224,6 +231,45 @@ interface Blob {
   readonly sha256?: string;
 }
 
+/**
+ * upload_id → the offset the dashboard last acknowledged (C3.1), so a
+ * repeated call continues there instead of re-sending chunk 0 to learn
+ * it. Bounded (LRU of {@link RESUME_OFFSETS_MAX}); an entry expires
+ * {@link RESUME_OFFSET_TTL_MS} after its last update. A wrong offset is
+ * harmless: the dashboard answers with the right one.
+ */
+export class ResumeOffsets {
+  private readonly entries = new Map<string, { offset: number; at: number }>();
+
+  constructor(private readonly now: () => number) {}
+
+  get(id: string): number | undefined {
+    const e = this.entries.get(id);
+    if (!e) return undefined;
+    this.entries.delete(id);
+    if (this.now() - e.at > RESUME_OFFSET_TTL_MS) return undefined;
+    this.entries.set(id, e); // most recently used
+    return e.offset;
+  }
+
+  set(id: string, offset: number): void {
+    this.entries.delete(id);
+    this.entries.set(id, { offset, at: this.now() });
+    for (const oldest of this.entries.keys()) {
+      if (this.entries.size <= RESUME_OFFSETS_MAX) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  delete(id: string): void {
+    this.entries.delete(id);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
 function isCount(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 }
@@ -322,10 +368,12 @@ export class Invoker {
   private readonly maxCallMs: number;
   private readonly dashboardOrigin: string;
   private readonly downloads?: DownloadStore;
+  private readonly resume: ResumeOffsets;
 
   constructor(deps: InvokerDeps) {
     this.deps = deps;
     this.now = deps.testing?.now ?? (() => performance.now());
+    this.resume = new ResumeOffsets(this.now);
     this.maxCallMs = (deps.maxCallS ?? DEFAULT_MAX_CALL_S) * 1000;
     this.dashboardOrigin = new URL(deps.client.baseUrl).origin;
     const lf = deps.localFiles;
@@ -605,13 +653,25 @@ export class Invoker {
 
     const opts = this.renderOptions();
     const maxIter = Math.ceil(Math.max(size, 1) / spec.chunk_bytes) * 2 + 4;
-    let offset = 0;
+    const remembered = this.resume.get(uploadId);
+    let offset =
+      remembered !== undefined && remembered <= size ? remembered : 0;
     let iter = 0;
+    /** Duration of the last exchange that accepted bytes. */
     let lastMs = 0;
+    /** A chunk was accepted in this call (the pause rule applies). */
+    let accepted = false;
+    const protocolError = (text: string, suffix: string): ToolResult => {
+      this.resume.delete(uploadId);
+      return errorResult(`[bridge.protocol_error] ${text}${suffix}`);
+    };
     for (;;) {
       if (call.signal.aborted)
         return errorResult(CANCELLED_TEXT + sentSuffix(offset, size));
-      if (offset > 0 && this.now() - callStart + 1.5 * lastMs > this.maxCallMs)
+      // Pausing before any chunk was accepted could leave every repeated
+      // call without progress; a call costs at most one offset correction
+      // plus one chunk over its budget.
+      if (accepted && this.now() - callStart + 1.5 * lastMs > this.maxCallMs)
         return textResult(pausedText("upload", offset, size, call.name));
 
       const len = Math.min(spec.chunk_bytes, size - offset);
@@ -629,33 +689,38 @@ export class Invoker {
       };
       const ex = await this.exchange(call, wire);
       const suffix = sentSuffix(offset, size);
+      // Timeouts, cancellation and errors keep the remembered offset: the
+      // staged bytes stay resumable.
       if (ex.kind === "failed") return appendToFirstText(ex.result, suffix);
-      lastMs = ex.ms;
       if (!ex.env.ok)
         return appendToFirstText(renderEnvelope(ex.env, opts), suffix);
-      call.progress.report(offset + len, size);
 
       const next = ex.env.mcp?.next;
       const n = isPlainObject(next) ? next.local_offset : undefined;
       if (typeof n === "number") {
         if (!Number.isInteger(n) || n < 0 || n > size)
-          return errorResult(
-            "[bridge.protocol_error] the dashboard sent an invalid upload offset" +
-              suffix,
+          return protocolError(
+            "the dashboard sent an invalid upload offset",
+            suffix,
           );
         if (++iter > maxIter)
-          return errorResult(
-            "[bridge.protocol_error] the upload is not making progress" +
-              suffix,
-          );
+          return protocolError("the upload is not making progress", suffix);
+        // `n !== offset + len` only corrects the offset (a resume, or
+        // staging lost → 0): no bytes moved, so its time does not
+        // predict the next chunk's.
+        if (n === offset + len) {
+          accepted = true;
+          lastMs = ex.ms;
+        }
+        this.resume.set(uploadId, n);
+        call.progress.report(n, size);
         offset = n;
         continue;
       }
       if (!final)
-        return errorResult(
-          "[bridge.protocol_error] dashboard did not continue the upload" +
-            suffix,
-        );
+        return protocolError("dashboard did not continue the upload", suffix);
+      this.resume.delete(uploadId);
+      call.progress.report(size, size);
       return renderEnvelope(ex.env, opts);
     }
   }
