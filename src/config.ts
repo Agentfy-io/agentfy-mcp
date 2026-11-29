@@ -538,6 +538,8 @@ function isWithin(
 }
 
 const ROOT_RULE = "it is a filesystem root";
+/** DownloadStore: something other than a folder is at the download path. */
+export const NOT_A_FOLDER_RULE = "it is not a folder";
 const HOME_RULE = "it is or contains your home folder";
 const HIDDEN_RULE =
   "it is a hidden (dot) folder or inside one (start the bridge with --allow-dotfiles to permit it)";

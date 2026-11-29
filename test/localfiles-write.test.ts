@@ -267,9 +267,14 @@ describe("C3.2 download loop", () => {
 
     dash.invoke = source.handler;
     await download();
-    assert.equal(spy.calls[0]?.op, "mkdir");
-    assert.equal(spy.calls[0]?.path, dl);
+    const mkdirs = spy.calls.filter((c) => c.op === "mkdir");
+    assert.deepEqual(mkdirs, [{ op: "mkdir", path: dl }]);
     assert.ok(fs.existsSync(path.join(dl, "f.bin.bin")));
+
+    // The folder exists now: the next download does not create it again.
+    spy.reset();
+    await download();
+    assert.equal(spy.count("mkdir"), 0);
   });
 
   test("EPERM creating the folder → [bridge.downloads_disabled]", async () => {
@@ -287,15 +292,62 @@ describe("C3.2 download loop", () => {
     assert.equal(source.calls.length, 0, "nothing requested");
   });
 
-  test("a download folder whose realpath is forbidden → [bridge.downloads_disabled]", async () => {
+  const refusedText = (dir: string, rule: string) =>
+    `[bridge.downloads_disabled] ${dir} refused: ${rule}; start the bridge with --download-dir <folder>`;
+  const HOME_RULE = "it is or contains your home folder";
+  const HIDDEN_RULE =
+    "it is a hidden (dot) folder or inside one (start the bridge with --allow-dotfiles to permit it)";
+
+  test("a download folder whose realpath is forbidden → [bridge.downloads_disabled] naming the rule", async () => {
     const link = path.join(tmp, "dl-link");
     fs.symlinkSync(home, link);
     await start({ localFiles: localFiles({ downloadDir: link }) });
     const r = await download();
-    assert.match(
-      texts(r)[0] ?? "",
-      /^\[bridge\.downloads_disabled\] cannot write /,
-    );
+    assert.equal(r.isError, true);
+    assert.deepEqual(texts(r), [refusedText(link, HOME_RULE)]);
+    assert.equal(source.calls.length, 0);
+  });
+
+  test("the rules run on the nearest existing folder before mkdir: nothing is created inside a refused folder", async () => {
+    const link = path.join(tmp, "dl-link");
+    fs.symlinkSync(home, link);
+    fs.mkdirSync(path.join(home, "Library"));
+    const spy = spyFs();
+    for (const [dir, rule] of [
+      [path.join(link, ".cache", "agentfy-mcp"), HIDDEN_RULE],
+      [path.join(link, "Library", "dl", "x"), "it is inside ~/Library"],
+    ] as const) {
+      await start(
+        { localFiles: localFiles({ downloadDir: dir }) },
+        { fs: spy.fs },
+      );
+      const r = await download();
+      assert.deepEqual(texts(r), [refusedText(dir, rule)], dir);
+      await bridge?.close();
+      bridge = undefined;
+    }
+    assert.equal(spy.count("mkdir"), 0, "no mkdir for a refused folder");
+    assert.equal(fs.existsSync(path.join(home, ".cache")), false);
+    assert.equal(fs.existsSync(path.join(home, "Library", "dl")), false);
+    assert.equal(source.calls.length, 0, "nothing requested");
+
+    // --allow-dotfiles: the same folder is created and used.
+    const ok = path.join(link, ".cache", "agentfy-mcp");
+    await start({
+      localFiles: localFiles({ downloadDir: ok, allowDotfiles: true }),
+    });
+    const r = await download();
+    assert.equal(r.isError, undefined);
+    assert.ok(fs.existsSync(path.join(home, ".cache", "agentfy-mcp")));
+  });
+
+  test("a file where the download folder should be → refused: it is not a folder", async () => {
+    const file = path.join(tmp, "not-a-dir");
+    fs.writeFileSync(file, "x");
+    await start({ localFiles: localFiles({ downloadDir: file }) });
+    const r = await download();
+    assert.deepEqual(texts(r), [refusedText(file, "it is not a folder")]);
+    assert.equal(fs.readFileSync(file, "utf8"), "x");
     assert.equal(source.calls.length, 0);
   });
 
@@ -315,28 +367,29 @@ describe("C3.2 download loop", () => {
     ]);
     const spy = spyFs({ lstat: (p) => nodeFs.lstat(targets.get(p) ?? p) });
 
-    for (const dir of [
-      alias,
-      path.join(alias, ".dl"),
-      path.join(libAlias, "dl"),
-      path.join(dotAlias, "dl"),
-    ]) {
+    for (const [dir, rule] of [
+      [alias, HOME_RULE],
+      [path.join(alias, ".dl"), HIDDEN_RULE],
+      [path.join(libAlias, "dl"), "it is inside ~/Library"],
+      [path.join(dotAlias, "dl"), HIDDEN_RULE],
+    ] as const) {
       await start(
         { localFiles: localFiles({ downloadDir: dir }) },
         { fs: spy.fs },
       );
       const r = await download();
-      assert.deepEqual(
-        texts(r),
-        [
-          `[bridge.downloads_disabled] cannot write ${dir} (macOS privacy settings?); start the bridge with --download-dir <folder>`,
-        ],
-        dir,
-      );
+      assert.deepEqual(texts(r), [refusedText(dir, rule)], dir);
       await bridge?.close();
       bridge = undefined;
     }
     assert.equal(source.calls.length, 0, "nothing requested");
+    assert.equal(spy.count("mkdir"), 0, "checked before mkdir");
+    for (const d of [
+      path.join(alias, ".dl"),
+      path.join(libAlias, "dl"),
+      path.join(dotAlias, "dl"),
+    ])
+      assert.equal(fs.existsSync(d), false, `${d} not created`);
 
     const ok = path.join(alias, "Downloads");
     await start(

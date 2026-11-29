@@ -17,9 +17,10 @@
 // the dashboard's sha256 check then fails the upload.
 //
 // Writes (download direction), `DownloadStore`: the folder is created on
-// the first download only (mode 0700) and its realpath must pass
-// isForbiddenRoot and the identity rules; names are sanitized and get
-// `.bin` unless their extension is on the allowlist; data goes to
+// the first download only (mode 0700); isForbiddenRoot and the identity
+// rules run on the path it would resolve to before it is created and on
+// its realpath after, and a refusal names the rule; names are sanitized
+// and get `.bin` unless their extension is on the allowlist; data goes to
 // `.agentfy-<key>.part` (O_EXCL, 0600) with a `.agentfy-<key>.json`
 // sidecar for resuming; the final file is hard-linked into place (never
 // overwriting) with mode 0644.
@@ -40,7 +41,9 @@ import {
   guardTargets,
   identityRule,
   isForbiddenRoot,
+  NOT_A_FOLDER_RULE,
   type RootContext,
+  type RootGuards,
   type StatIdentity,
 } from "./config.js";
 import { logger } from "./utils/logger.js";
@@ -574,72 +577,133 @@ export class DownloadStore {
   }
 
   /**
-   * C3.3 write rule 1: `mkdir -p` (0700), then the realpath must pass
-   * isForbiddenRoot and the identity rules. Runs before every download;
-   * never at startup.
+   * C3.3 write rule 1. Runs before every download, never at startup.
+   * isForbiddenRoot and the identity rules first run on the folder as it
+   * would resolve (the realpath of its nearest existing ancestor plus the
+   * missing names), so `mkdir -p` (0700) never creates anything inside a
+   * refused folder; a folder that had to be created is checked again by
+   * its realpath. A refusal names the rule; any other failure is reported
+   * as a write failure.
    */
   async ensureDir(): Promise<EnsureResult> {
-    const disabled: EnsureResult = {
-      ok: false,
-      text:
-        `[bridge.downloads_disabled] cannot write ${this.dir} (macOS privacy settings?); ` +
-        "start the bridge with --download-dir <folder>",
-    };
     try {
-      await this.fs.mkdir(this.dir, 0o700);
-      const real = await this.fs.realpath(this.dir);
-      const st = await this.fs.lstat(real);
-      if (!st.isDirectory()) return disabled;
       const homeReal = await this.fs
         .realpath(this.rootContext.home)
         .catch(() => undefined);
-      const rule =
-        isForbiddenRoot(
-          real,
-          { ...this.rootContext, ...(homeReal ? { homeReal } : {}) },
-          this.allowDotfiles,
-        ) ?? (await this.identityRule(real, homeReal ?? this.rootContext.home));
-      if (rule) {
-        logger.warn(`Download folder refused: ${rule}.`);
-        return disabled;
+      const check = this.folderCheck(homeReal);
+      const planned = await this.plannedRealpath();
+      let rule = await check(planned.real);
+      if (rule) return this.refused(rule);
+      let real = planned.real;
+      if (planned.missing) {
+        await this.fs.mkdir(this.dir, 0o700);
+        real = await this.fs.realpath(this.dir);
+        rule = await check(real);
+        if (rule) return this.refused(rule);
       }
+      if (!(await this.fs.lstat(real)).isDirectory())
+        return this.refused(NOT_A_FOLDER_RULE);
       return { ok: true, dir: real };
     } catch (err) {
       logger.debug(`download folder: ${errnoOf(err) ?? String(err)}`);
-      return disabled;
+      return {
+        ok: false,
+        text:
+          `[bridge.downloads_disabled] cannot write ${this.dir} (macOS privacy settings?); ` +
+          "start the bridge with --download-dir <folder>",
+      };
     }
   }
 
-  /** C3.3 identity rules for the folder's realpath, through the fs seam. */
-  private async identityRule(
-    real: string,
-    homeReal: string,
-  ): Promise<string | null> {
-    const lfs = this.fs;
-    const idOf = async (
-      p: string,
-      follow: boolean,
-    ): Promise<StatIdentity | undefined> => {
-      try {
-        return await lfs.lstat(follow ? await lfs.realpath(p) : p);
-      } catch {
-        return undefined;
-      }
+  private refused(rule: string): EnsureResult {
+    logger.warn(`Download folder refused: ${rule}.`);
+    return {
+      ok: false,
+      text:
+        `[bridge.downloads_disabled] ${this.dir} refused: ${rule}; ` +
+        "start the bridge with --download-dir <folder>",
     };
-    const ctx = this.rootContext;
+  }
+
+  /**
+   * The download folder's realpath as it would be after `mkdir -p`: the
+   * realpath of its nearest existing ancestor joined with the names still
+   * missing. `missing` is false when the folder itself resolves.
+   */
+  private async plannedRealpath(): Promise<{
+    real: string;
+    missing: boolean;
+  }> {
+    const platform = this.rootContext.platform;
+    const p = pathFor(platform);
+    const chain = ancestry(this.dir, platform);
+    for (const [i, dir] of chain.entries()) {
+      let real: string;
+      try {
+        real = await this.fs.realpath(dir);
+      } catch {
+        continue;
+      }
+      const rest = p.relative(dir, this.dir);
+      return { real: rest ? p.join(real, rest) : real, missing: i > 0 };
+    }
+    // Nothing resolves, not even the filesystem root: mkdir reports why.
+    return { real: this.dir, missing: true };
+  }
+
+  /**
+   * isForbiddenRoot, then the identity rules (C3.3), for absolute folder
+   * paths, through the fs seam; the guard identities are read once.
+   */
+  private folderCheck(
+    homeReal: string | undefined,
+  ): (r: string) => Promise<string | null> {
+    const ctx: RootContext = {
+      ...this.rootContext,
+      ...(homeReal ? { homeReal } : {}),
+    };
+    let guards: Promise<RootGuards> | undefined;
+    return async (r) => {
+      const lexical = isForbiddenRoot(r, ctx, this.allowDotfiles);
+      if (lexical) return lexical;
+      guards ??= this.rootGuards(ctx, homeReal ?? ctx.home);
+      const chain = await Promise.all(
+        ancestry(r, ctx.platform).map((d) => this.identityOf(d, false)),
+      );
+      return identityRule(
+        r,
+        chain,
+        await guards,
+        this.allowDotfiles,
+        ctx.platform,
+      );
+    };
+  }
+
+  private async rootGuards(
+    ctx: RootContext,
+    homeReal: string,
+  ): Promise<RootGuards> {
     const entries = this.allowDotfiles
       ? []
-      : await lfs.readdir(homeReal).catch(() => [] as string[]);
+      : await this.fs.readdir(homeReal).catch(() => [] as string[]);
     const t = guardTargets(ctx, homeReal, entries, this.allowDotfiles);
-    const guards = buildRootGuards(
+    return buildRootGuards(
       t,
-      await Promise.all(t.homeChain.map((d) => idOf(d, false))),
-      await Promise.all(t.inside.map((g) => idOf(g.path, g.follow))),
+      await Promise.all(t.homeChain.map((d) => this.identityOf(d, false))),
+      await Promise.all(t.inside.map((g) => this.identityOf(g.path, g.follow))),
     );
-    const chain = await Promise.all(
-      ancestry(real, ctx.platform).map((d) => idOf(d, false)),
-    );
-    return identityRule(real, chain, guards, this.allowDotfiles, ctx.platform);
+  }
+
+  private async identityOf(
+    p: string,
+    follow: boolean,
+  ): Promise<StatIdentity | undefined> {
+    try {
+      return await this.fs.lstat(follow ? await this.fs.realpath(p) : p);
+    } catch {
+      return undefined;
+    }
   }
 
   /** Deletes part files and sidecars older than 1 h (not ones in use here). */
