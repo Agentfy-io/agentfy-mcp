@@ -406,6 +406,32 @@ test("sanitizeBasename (rule 8)", () => {
   assert.ok(long.endsWith(".txt"));
 });
 
+test("sanitizeBasename: ≤ 200 UTF-16 units, so astral letters fit the wire bound", () => {
+  // The wire `source_name` bound counts UTF-16 code units; an astral
+  // letter (U+1D400) is one code point but two units.
+  const astral = "\u{1D400}";
+  const many = sanitizeBasename(astral.repeat(150) + ".jpg");
+  assert.ok(many.length <= 200, `${many.length} UTF-16 units`);
+  assert.ok(many.endsWith(".jpg"));
+  assert.ok(many.startsWith(astral));
+  assert.ok(
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(many),
+    "no lone surrogate",
+  );
+
+  // A name a filesystem allows (255 UTF-8 bytes, 174 code points, 201 units).
+  const mixed = astral.repeat(27) + "a".repeat(143) + ".jpg";
+  assert.equal(Buffer.byteLength(mixed), 255);
+  assert.equal(mixed.length, 201);
+  const fitted = sanitizeBasename(mixed);
+  assert.ok(fitted.length <= 200, `${fitted.length} UTF-16 units`);
+  assert.ok(fitted.endsWith(".jpg"));
+
+  // ASCII names of 200 characters are unchanged.
+  const ascii = "b".repeat(196) + ".txt";
+  assert.equal(sanitizeBasename(ascii), ascii);
+});
+
 // ─── The C3.1 loop through the server ─────────────────────────────────
 
 describe("C3.1 upload loop", () => {

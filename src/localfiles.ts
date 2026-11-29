@@ -171,10 +171,15 @@ function extensionOf(name: string): { stem: string; ext: string } {
   return { stem: name.slice(0, dot), ext: name.slice(dot) };
 }
 
-/** Cuts `name` to `maxChars` code points / `maxBytes` UTF-8 bytes, keeping a short extension. */
+/**
+ * Cuts `name` to `maxChars` UTF-16 code units (the unit the dashboard's
+ * schema counts; it also bounds code points) and `maxBytes` UTF-8 bytes,
+ * keeping a short extension. Whole code points are removed, so no lone
+ * surrogate is left.
+ */
 function fitName(name: string, maxChars: number, maxBytes: number): string {
   const fits = (s: string) =>
-    Array.from(s).length <= maxChars && Buffer.byteLength(s) <= maxBytes;
+    s.length <= maxChars && Buffer.byteLength(s) <= maxBytes;
   if (fits(name)) return name;
   const { stem, ext } = extensionOf(name);
   const keepExt = ext.length > 0 && ext.length <= 16 ? ext : "";
@@ -186,7 +191,7 @@ function fitName(name: string, maxChars: number, maxBytes: number): string {
 /**
  * C3.3 rule 8: `[A-Za-z0-9 ._()-]` and Unicode letters are kept (after
  * NFC normalization), everything else becomes `_`; no leading dot (or
- * space); trailing dots and spaces are removed; ≤ 200 characters.
+ * space); trailing dots and spaces are removed; ≤ 200 UTF-16 code units.
  * May return "".
  */
 export function sanitizeBasename(raw: string): string {
