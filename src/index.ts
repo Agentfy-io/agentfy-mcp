@@ -23,21 +23,43 @@ import { createServer } from "./server.js";
 import { logger, setLogLevel } from "./utils/logger.js";
 import { VERSION } from "./version.js";
 
+/** Upper bound for flushing stdout/stderr before exiting. */
+const FLUSH_TIMEOUT_MS = 2000;
+
+/**
+ * Exits once stdout and stderr are flushed: writes to a pipe can be
+ * asynchronous (they are on macOS), and `process.exit()` right after a
+ * write can cut the message (e.g. the SSE removal notice) short.
+ */
+async function exitAfterFlush(code: number): Promise<never> {
+  const flush = (stream: NodeJS.WriteStream) =>
+    new Promise<void>((resolve) => {
+      if (stream.destroyed || !stream.writable) return resolve();
+      // A closed pipe (EPIPE) or a reader that stopped reading must not
+      // keep the process alive.
+      stream.once("error", () => resolve());
+      setTimeout(resolve, FLUSH_TIMEOUT_MS).unref();
+      stream.write("", () => resolve());
+    });
+  await Promise.all([flush(process.stdout), flush(process.stderr)]);
+  process.exit(code);
+}
+
 async function main(): Promise<void> {
   const nodeProblem = checkNodeVersion();
   if (nodeProblem) {
     process.stderr.write(nodeProblem + "\n");
-    process.exit(1);
+    return exitAfterFlush(1);
   }
 
   const parsed = parseArgs(process.argv.slice(2), process.env);
   if (parsed.kind === "help") {
     process.stdout.write(helpText());
-    process.exit(0);
+    return exitAfterFlush(0);
   }
   if (parsed.kind === "version") {
     process.stdout.write(VERSION + "\n");
-    process.exit(0);
+    return exitAfterFlush(0);
   }
 
   const { options } = parsed;
@@ -91,27 +113,32 @@ async function main(): Promise<void> {
   catalogue.start();
   logger.info("Agentfy MCP Server ready (stdio).");
 
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     logger.info("Shutting down…");
     catalogue.stop();
     shutdownCtl.abort();
     await server.close().catch(() => undefined);
-    process.exit(0);
+    await exitAfterFlush(0);
   };
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
+  // MCP stdio: the client ends the session by closing our stdin.
+  process.stdin.once("end", () => void shutdown());
 }
 
-main().catch((err: unknown) => {
+main().catch(async (err: unknown) => {
   if (err instanceof ConfigError) {
     logger.error(err.message);
     if (err.showHelp) process.stderr.write(helpText());
-    process.exit(err.exitCode);
+    return exitAfterFlush(err.exitCode);
   }
   if (err instanceof CatalogueError) {
     logger.error(err.message);
-    process.exit(1);
+    return exitAfterFlush(1);
   }
   logger.error("Fatal error:", err);
-  process.exit(1);
+  return exitAfterFlush(1);
 });
