@@ -270,7 +270,13 @@ describe("X-Agentfy-MCP-Client after MCP initialize (server wiring)", () => {
       assert.equal(v2?.headers["x-agentfy-mcp-session"], BRIDGE_SESSION_ID);
 
       dash.catalogue = () => ({ json: legacyBody([v2Tool("tool_a")]) });
-      await catalogue.refresh();
+      await catalogue.refresh("timer");
+      // The first call after the switch is refused once (C1), unsent.
+      const refused = await mcp.callTool({
+        name: "tool_a",
+        arguments: { device_id: "d-1" },
+      });
+      assert.equal(refused.isError, true);
       await mcp.callTool({ name: "tool_a", arguments: { device_id: "d-1" } });
       const [legacy] = dash.requestsTo("/api/mcp/invoke/tool_a");
       assert.ok(legacy);

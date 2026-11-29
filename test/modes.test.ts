@@ -213,13 +213,23 @@ describe("mode switches through the server", () => {
   let bridge: TestBridge;
   let body: Record<string, unknown>;
   const tools: WireTool[] = [v2Tool("tool_a")];
-  const call = () =>
-    bridge.mcp.callTool({ name: "tool_a", arguments: { device_id: "d-1" } });
+  const call = (name = "tool_a") =>
+    bridge.mcp.callTool({ name, arguments: { device_id: "d-1" } });
+  const posts = () => dash.requests.filter((r) => r.method === "POST");
   const lastPost = (): RecordedRequest => {
-    const posts = dash.requests.filter((r) => r.method === "POST");
-    const r = posts[posts.length - 1];
+    const r = posts()[posts().length - 1];
     assert.ok(r);
     return r;
+  };
+  /** C1: the first call after a contract change is refused, unsent. */
+  const assertRefusedOnce = async (name = "tool_a") => {
+    const before = posts().length;
+    const r = await call(name);
+    assert.equal(r.isError, true);
+    assert.deepEqual(texts(r), [
+      "[bridge.catalog_changed] the Agentfy tool list changed; re-read the tool descriptions before acting",
+    ]);
+    assert.equal(posts().length, before, "nothing was sent");
   };
 
   before(async () => {
@@ -240,9 +250,10 @@ describe("mode switches through the server", () => {
     assert.equal(lastPost().headers["x-agentfy-bridge-caps"], undefined);
 
     body = v2Body(tools, { hash: "aaaaaaaaaaaaaaaa" });
-    const out = await bridge.catalogue.refresh();
+    const out = await bridge.catalogue.refresh("timer");
     assert.equal(out.changed, true);
     await waitFor(() => bridge.listChanged() === 1);
+    await assertRefusedOnce();
     await call();
     const r = lastPost();
     assert.equal(r.path, "/api/mcp/v2/invoke/tool_a");
@@ -265,8 +276,9 @@ describe("mode switches through the server", () => {
     assert.equal(lastPost().path, "/api/mcp/v9/run/tool_a");
 
     body = legacyBody(tools);
-    await bridge.catalogue.refresh();
+    await bridge.catalogue.refresh("timer");
     await waitFor(() => bridge.listChanged() === 1);
+    await assertRefusedOnce();
     await call();
     const r = lastPost();
     assert.equal(r.path, "/api/mcp/invoke/tool_a");
@@ -278,6 +290,65 @@ describe("mode switches through the server", () => {
     ]) {
       assert.equal(r.headers[h], undefined, h);
     }
+  });
+
+  test("a wire-caps-only change (content-v1 removed) is refused once, then runs", async () => {
+    body = v2Body(tools, {
+      hash: "cccccccccccccccc",
+      caps: ["wire-v2", "content-v1"],
+    });
+    bridge = await startBridge(dash);
+    await call();
+    body = v2Body(tools, { hash: "dddddddddddddddd", caps: ["wire-v2"] });
+    await bridge.catalogue.refresh("timer");
+    await assertRefusedOnce();
+    const r = await call();
+    assert.equal(r.isError, undefined);
+    assert.equal(lastPost().headers["x-agentfy-catalog"], "dddddddddddddddd");
+  });
+
+  test("a refresh that leaves a tool's contract alone does not refuse it", async () => {
+    const two = [v2Tool("tool_a"), v2Tool("tool_b")];
+    body = v2Body(two, { hash: "eeeeeeeeeeeeeeee" });
+    bridge = await startBridge(dash);
+    body = v2Body(
+      [v2Tool("tool_a"), v2Tool("tool_b", { description: "new" })],
+      {
+        hash: "ffffffffffffffff",
+      },
+    );
+    // A header-triggered refresh sees the hash change; only tool_b changed.
+    await bridge.catalogue.refresh("header");
+    dash.requests.length = 0;
+    const a = await call("tool_a");
+    assert.equal(a.isError, undefined);
+    assert.equal(lastPost().headers["x-agentfy-catalog"], "ffffffffffffffff");
+    await assertRefusedOnce("tool_b");
+    assert.equal((await call("tool_b")).isError, undefined);
+    assert.deepEqual(dash.log(), [
+      "POST /api/mcp/v2/invoke/tool_a",
+      "POST /api/mcp/v2/invoke/tool_b",
+    ]);
+  });
+
+  test("changes accumulate until each tool is called; a hash-only change marks nothing", async () => {
+    const two = [v2Tool("tool_a"), v2Tool("tool_b")];
+    body = v2Body(two, { hash: "1111111111111111" });
+    bridge = await startBridge(dash);
+    body = v2Body(two, { hash: "2222222222222222" });
+    await bridge.catalogue.refresh("timer");
+    assert.equal((await call("tool_a")).isError, undefined);
+
+    body = legacyBody(two);
+    await bridge.catalogue.refresh("timer");
+    body = v2Body(two, { hash: "3333333333333333" });
+    await bridge.catalogue.refresh("timer");
+    // Back on the same v2 contract, but each tool may have been seen
+    // under legacy semantics in between: refused once each.
+    await assertRefusedOnce("tool_a");
+    await assertRefusedOnce("tool_b");
+    assert.equal((await call("tool_a")).isError, undefined);
+    assert.equal((await call("tool_b")).isError, undefined);
   });
 
   test("an invalid invoke_path keeps the bridge in legacy mode", async () => {
@@ -400,6 +471,13 @@ describe("C1 stale-list handling (409 mcp.catalog_stale, v2 route-404)", () => {
     await waitFor(() => bridge.listChanged() === 1);
     const { tools } = await bridge.mcp.listTools();
     assert.equal(tools[0]?.description, "now different");
+
+    // Refused once only: the next call runs with the new hash.
+    dash.invoke = () => ({ json: { success: true, data: { ok: 2 } } });
+    const again = await call();
+    assert.equal(again.isError, undefined);
+    assert.equal(posts().length, 2);
+    assert.equal(posts()[1]?.headers["x-agentfy-catalog"], "3333333333333333");
   });
 
   test("changed wire caps → [bridge.catalog_changed]", async () => {

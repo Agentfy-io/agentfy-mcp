@@ -18,7 +18,7 @@ The bridge learns to show device screens, transfer files and keep its tool list 
 ### Added
 
 - Capability negotiation with the dashboard (`X-Agentfy-Bridge`, `X-Agentfy-Bridge-Caps`). Against a current dashboard the bridge uses its versioned catalogue (wire v2): tool titles, annotations, per-tool timeouts, tags, `_meta`, server instructions, and rich results (images, resource links) with validation. Older dashboards get exactly the 5.x behaviour.
-- Tool list refresh: a timer (with `ETag` / `304`), refresh when the dashboard reports a changed list, `notifications/tools/list_changed`, and a safe retry-once (or `[bridge.catalog_changed]`) when the list changed under a call.
+- Tool list refresh: a timer (with `ETag` / `304`), refresh when the dashboard reports a changed list, `notifications/tools/list_changed`, and a safe retry-once (or `[bridge.catalog_changed]`) when the list changed under a call; after a background update the first call of each changed tool is answered with `[bridge.catalog_changed]` without being run.
 - Local files: uploads from folders allowed with `--allow-dir` / `AGENTFY_ALLOW_DIRS` (off by default, confined, confirmed through the client with `--confirm-uploads`), downloads into `~/Downloads/agentfy-mcp` (`--download-dir`, `--no-download`), chunked and resumable, up to 200 MB per file (`--max-file-mb`).
 - `--max-call-s` time budget per tool call: long transfers pause before typical client timeouts and resume on the next identical call.
 - Cancellation from the client reaches the dashboard request; progress notifications when the client asks for them; `[bridge.timeout]` / `[bridge.cancelled]` messages.

@@ -421,7 +421,9 @@ export class Invoker {
    * One invoke with the C1 stale-list rule: on 409 `mcp.catalog_stale`
    * or a v2 route-404 the catalogue is re-fetched; when the mode, wire
    * caps and the tool's contract are unchanged the invoke is retried
-   * once with the new hash, otherwise `[bridge.catalog_changed]`.
+   * once with the new hash, otherwise `[bridge.catalog_changed]`. A
+   * tool whose contract an earlier (background) refresh changed is
+   * refused the same way once, without sending anything.
    */
   private async exchange(
     call: Call,
@@ -431,6 +433,7 @@ export class Invoker {
     let retried = false;
     for (;;) {
       if (call.signal.aborted) return this.cancelled();
+      if (catalogue.consumeChanged(call.name)) return this.catalogChanged();
       const snap = catalogue.snapshot;
       const mode = snap.mode;
       const entry = snap.entries.get(call.name);
@@ -471,15 +474,20 @@ export class Invoker {
       const outcome = await catalogue.refresh(stale ? "stale" : "route404");
       if (!outcome.ok) return { kind: "reply", env, ms };
       if (contractKey(outcome.snapshot, call.name) !== before) {
-        return {
-          kind: "failed",
-          result: errorResult(CATALOG_CHANGED_TEXT),
-          timeout: false,
-          cancelled: false,
-        };
+        catalogue.consumeChanged(call.name); // refused here; not again
+        return this.catalogChanged();
       }
       retried = true;
     }
+  }
+
+  private catalogChanged(): Exchange {
+    return {
+      kind: "failed",
+      result: errorResult(CATALOG_CHANGED_TEXT),
+      timeout: false,
+      cancelled: false,
+    };
   }
 
   private cancelled(): Exchange {

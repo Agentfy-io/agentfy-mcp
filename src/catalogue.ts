@@ -12,7 +12,11 @@
 //   - a `404 mcp.tool_not_found`, at most once per 60 s.
 // Whenever the visible set, the mode or the hash changes, the served
 // list is replaced first and then `onChange` (→ tools/list_changed)
-// runs; a failed refresh keeps the old list.
+// runs; a failed refresh keeps the old list. Every served tool whose
+// contract key (mode, invoke path, wire caps, wire entry) a refresh
+// changed is remembered until its next call, which the invoke layer
+// refuses once with `[bridge.catalog_changed]` (consumeChanged): the
+// model may still hold the old coordinates or arguments.
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolFilters } from "./config.js";
@@ -485,6 +489,8 @@ export class Catalogue {
   private started = false;
   private lastNotFoundRefresh = Number.NEGATIVE_INFINITY;
   private lastHeaderMismatch?: { value: string; at: number };
+  /** Served tools whose contract changed since the model last called them. */
+  private readonly pendingChanged = new Set<string>();
 
   constructor(opts: CatalogueOptions) {
     this.client = opts.client;
@@ -548,6 +554,15 @@ export class Catalogue {
 
   lookup(name: string): ToolLookup {
     return this.snapshot.entries.get(name) ?? { kind: "unknown", name };
+  }
+
+  /**
+   * C1: true once for a tool whose contract a refresh changed since its
+   * last call (the caller then refuses the call with
+   * `[bridge.catalog_changed]` without sending it); false otherwise.
+   */
+  consumeChanged(name: string): boolean {
+    return this.pendingChanged.delete(name);
   }
 
   /**
@@ -636,6 +651,12 @@ export class Catalogue {
         );
       }
       const changed = next.fingerprint !== prev.fingerprint;
+      // Only tools the model was given can be called with a stale idea
+      // of their contract; a mode or wire-caps switch changes every key.
+      for (const t of prev.tools) {
+        if (contractKey(prev, t.name) !== contractKey(next, t.name))
+          this.pendingChanged.add(t.name);
+      }
       this.current = next;
       if (changed) {
         this.logSummary(next, reason);
