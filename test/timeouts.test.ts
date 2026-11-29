@@ -341,7 +341,9 @@ describe("--max-call-s", () => {
     assert.deepEqual(sink.completed.get("f.bin"), syntheticBytes(300000));
   });
 
-  test("time spent in the confirmation prompt does not count", async () => {
+  test("time spent in the confirmation prompt counts: one chunk, then paused", async () => {
+    // The client's request timer keeps running while the user reads the
+    // prompt, so the budget counts from the arrival of the tools/call.
     clock = 0;
     const sink = new UploadSink();
     dash.invoke = (req) => {
@@ -349,7 +351,6 @@ describe("--max-call-s", () => {
       return sink.handler(req);
     };
     const b = await start({
-      maxCallS: 2.5,
       confirmUploads: "auto",
       clientCapabilities: { elicitation: {} },
       onElicit: () => {
@@ -362,10 +363,15 @@ describe("--max-call-s", () => {
       name: "demo_upload",
       arguments: { device_id: "d", local_path: "f.bin" },
     });
-    assert.match(
-      texts(r)[0] ?? "",
-      /^Transferred 131072 of 300000 bytes; paused/,
+    assert.equal(b.elicitations.length, 1);
+    // The default 45 s budget is spent, but the first chunk still goes out.
+    assert.deepEqual(
+      sink.calls.map((c) => c.offset),
+      [0],
     );
+    assert.deepEqual(texts(r), [
+      "Transferred 65536 of 300000 bytes; paused to stay within the client's time limit. Call demo_upload again with the same arguments to continue.",
+    ]);
   });
 
   test("pauses a slow download (part kept) and the next call resumes", async () => {

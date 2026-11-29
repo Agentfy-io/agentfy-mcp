@@ -644,7 +644,10 @@ export class Invoker {
       timeoutMs: this.deps.testing?.confirmTimeoutMs,
     });
     if (!confirmed.ok) return errorResult(confirmed.text);
-    const callStart = confirmed.prompted ? this.now() : call.start;
+    // The budget counts from the arrival of the tools/call, prompt
+    // included: the client's request timer keeps running while the user
+    // answers. The pause rule still lets the first chunk go out.
+    const callStart = call.start;
 
     const sha = await file.sha256(call.signal);
     const uploadId = sha256hex(`${sha}:${canonicalJSON(base)}`).slice(0, 32);

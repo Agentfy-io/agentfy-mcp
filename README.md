@@ -168,7 +168,7 @@ The dashboard keeps an audit log of every tool call made with your key, includin
 - **Tool limits.** Some clients cap the number of tools. Keep the ones you need, e.g. `--include-tags core,screen,input,gesture,text,apps,files`.
 - **Text-only models.** Start the bridge with `AGENTFY_NO_IMAGES=1` (or `--no-images`); the dashboard then offers text-based alternatives where it has them.
 - **Large results in Claude Code.** Screenshots count against Claude Code's MCP output limit; raise it with `MAX_MCP_OUTPUT_TOKENS` (e.g. `MAX_MCP_OUTPUT_TOKENS=50000 claude`).
-- **Slow tools.** Many clients stop waiting after 60 s. Transfers pause before that (`--max-call-s`, default 45) and resume on the next call. A few dashboard tools can take longer than 60 s; in Claude Code raise the limit with `MCP_TOOL_TIMEOUT` (milliseconds), other clients have similar settings.
+- **Slow tools.** Many clients stop waiting after 60 s. Transfers pause before that (`--max-call-s`, default 45) and resume on the next call; time spent answering an upload prompt counts against the client's request timeout, so a slow answer leaves room for fewer chunks. A few dashboard tools can take longer than 60 s; in Claude Code raise the limit with `MCP_TOOL_TIMEOUT` (milliseconds), other clients have similar settings.
 - **Debugging.** Set `MCP_LOG_LEVEL=debug` and check the client's MCP log (Claude Desktop: _Settings → Developer_).
 
 ## Docker
