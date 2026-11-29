@@ -341,6 +341,33 @@ describe("C3.2 download loop", () => {
     assert.ok(fs.existsSync(path.join(home, ".cache", "agentfy-mcp")));
   });
 
+  test("a folder created by mkdir is checked again by its realpath: one that resolves into a refused folder is refused", async () => {
+    // The planned path (nearest existing ancestor + missing names) is a
+    // plain folder; after mkdir the folder's realpath is <home>/.cache/x,
+    // as if it was swapped for a link between the plan and mkdir.
+    const swapped = path.join(home, ".cache", "x");
+    fs.mkdirSync(swapped, { recursive: true });
+    let made = false;
+    const spy = spyFs({
+      mkdir: async (p, mode) => {
+        await nodeFs.mkdir(p, mode);
+        made = true;
+      },
+      realpath: async (p) => {
+        if (p !== dl) return nodeFs.realpath(p);
+        if (!made) throw errno("ENOENT");
+        return swapped;
+      },
+    });
+    await start({}, { fs: spy.fs });
+    const r = await download();
+    assert.equal(r.isError, true);
+    assert.deepEqual(texts(r), [refusedText(dl, HIDDEN_RULE)]);
+    assert.equal(spy.count("mkdir"), 1, "refused after mkdir, not before");
+    assert.equal(source.calls.length, 0, "nothing requested");
+    assert.deepEqual(listDir(swapped), [], "nothing written there");
+  });
+
   test("a file where the download folder should be → refused: it is not a folder", async () => {
     const file = path.join(tmp, "not-a-dir");
     fs.writeFileSync(file, "x");
