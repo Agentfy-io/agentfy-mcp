@@ -22,6 +22,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { ServerConfig } from "./config.js";
 import { logger } from "./utils/logger.js";
+import { VERSION } from "./version.js";
 
 interface DashboardToolWire {
   name: string;
@@ -68,7 +69,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
   const tools = await fetchToolsFromDashboard(config);
 
   const server = new Server(
-    { name: "agentfy", version: "5.0.0" },
+    { name: "agentfy", version: VERSION },
     { capabilities: { tools: {} } },
   );
 
@@ -134,9 +135,7 @@ async function fetchToolsFromDashboard(
     } catch {
       /* ignore */
     }
-    throw new Error(
-      `${url} responded ${res.status}: ${body.slice(0, 300)}`,
-    );
+    throw new Error(`${url} responded ${res.status}: ${body.slice(0, 300)}`);
   }
 
   const parsed = (await res.json()) as DashboardToolsResponse;
@@ -183,8 +182,7 @@ async function invokeTool(
     }
 
     if (!res.ok || !parsed.success) {
-      const msg =
-        parsed.message ?? parsed.error ?? `HTTP ${res.status}`;
+      const msg = parsed.message ?? parsed.error ?? `HTTP ${res.status}`;
       return errorResult(`[${parsed.error_code ?? "tool_error"}] ${msg}`);
     }
     return {

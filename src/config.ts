@@ -7,6 +7,8 @@
 
 import { logger } from "./utils/logger.js";
 
+const ME_PATH = "/api/auth/mcp-me";
+
 export interface ServerConfig {
   /** Dashboard origin, e.g. https://app.agentfy.io (no trailing /). */
   dashboardUrl: string;
@@ -47,7 +49,6 @@ function bail(reason: string): never {
  * stdio client doesn't silently drop to an empty tool set.
  */
 export async function bootstrapConfig(): Promise<ServerConfig> {
-
   const dashboardUrl = process.env.DASHBOARD_URL?.replace(/\/+$/, "");
   const dashboardApiKey = process.env.DASHBOARD_API_KEY;
   if (!dashboardUrl) {
@@ -60,9 +61,12 @@ export async function bootstrapConfig(): Promise<ServerConfig> {
     );
   }
 
-  const timeoutMs = Number.parseInt(process.env.AGENTFY_TIMEOUT_MS ?? "30000", 10);
+  const timeoutMs = Number.parseInt(
+    process.env.AGENTFY_TIMEOUT_MS ?? "30000",
+    10,
+  );
 
-  const meUrl = `${dashboardUrl}/api/auth/mcp-me`;
+  const meUrl = `${dashboardUrl}${ME_PATH}`;
   logger.info(`Resolving tenant via ${meUrl} …`);
 
   let resp: Response;
@@ -88,7 +92,9 @@ export async function bootstrapConfig(): Promise<ServerConfig> {
       /* ignore */
     }
     if (resp.status === 401) {
-      bail(`API key rejected by ${meUrl} (401). Check the key is correct and not expired.`);
+      bail(
+        `API key rejected by ${meUrl} (401). Check the key is correct and not expired.`,
+      );
     }
     if (resp.status === 403) {
       bail(
@@ -96,13 +102,15 @@ export async function bootstrapConfig(): Promise<ServerConfig> {
           'the "Expose over MCP" opt-in — toggle it on /tokens in the dashboard SPA.',
       );
     }
-    bail(`Dashboard responded ${resp.status} from /api/auth/mcp-me: ${body.slice(0, 300)}`);
+    bail(
+      `Dashboard responded ${resp.status} from ${ME_PATH}: ${body.slice(0, 300)}`,
+    );
   }
 
   const parsed = (await resp.json()) as AuthMeResponse;
   if (!parsed.success || !parsed.data?.tenant?.id) {
     bail(
-      "Unexpected /api/auth/mcp-me body — expected { success: true, data: { tenant: { id } } }.",
+      `Unexpected ${ME_PATH} body — expected { success: true, data: { tenant: { id } } }.`,
     );
   }
 

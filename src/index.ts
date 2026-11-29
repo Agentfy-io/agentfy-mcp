@@ -16,6 +16,7 @@ import { createServer as createHttpServer } from "http";
 import { bootstrapConfig, type ServerConfig } from "./config.js";
 import { createServer } from "./server.js";
 import { logger } from "./utils/logger.js";
+import { VERSION } from "./version.js";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -107,7 +108,7 @@ async function startSSE(
     if (req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
-        JSON.stringify({ status: "ok", transport: "sse", version: "5.0.0" }),
+        JSON.stringify({ status: "ok", transport: "sse", version: VERSION }),
       );
       return;
     }
@@ -150,13 +151,9 @@ async function startSSE(
   process.on("SIGTERM", shutdown);
 }
 
-// Bumped manually alongside package.json. We avoid a runtime read on
-// package.json to keep the bundle dependency-free; npm publish is the
-// canonical truth and CI checks that this string matches.
-const VERSION = "5.0.0";
-
+// src/version.ts is generated from package.json (scripts/gen-version.mjs).
 function getPackageVersion(): string {
-  return process.env.npm_package_version ?? VERSION;
+  return VERSION;
 }
 
 function printHelp(): void {
