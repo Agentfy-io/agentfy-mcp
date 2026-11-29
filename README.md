@@ -90,7 +90,7 @@ The bridge can upload files from this computer to a device and save device files
 }
 ```
 
-Separate several folders with `:` (macOS, Linux) or `;` (Windows), or repeat `--allow-dir`. Only files inside these folders can be uploaded; paths may be absolute, start with `~/`, or be relative to the first allowed folder. MCP client "roots" never grant access. The bridge refuses to start when an allowed folder is a filesystem root, your home folder or a folder containing it, inside `~/Library` / `%APPDATA%` / `%LOCALAPPDATA%`, or a hidden (dot) folder. These checks compare the folders themselves, not only their names, so such a folder is refused under another name too (such as `/System/Volumes/Data/Users/you` on macOS, or a bind mount); on Windows, allowed and download folders written as network or device paths (`\\server\share`, `\\?\…`) are refused. Inside an allowed folder it still refuses hidden files, symlinks that lead outside, hard-linked files, anything that is not a regular file, and names that look like secrets (SSH keys, `.pem` / `.p12` / `.key` files, credentials, keychains, wallet and cookie files, and similar).
+Separate several folders with `:` (macOS, Linux) or `;` (Windows), or repeat `--allow-dir`. Only files inside these folders can be uploaded; paths may be absolute, start with `~/`, or be relative to the first allowed folder. MCP client "roots" never grant access. The bridge refuses to start when an allowed folder is a filesystem root, your home folder or a folder containing it, inside `~/Library` / `%APPDATA%` / `%LOCALAPPDATA%`, or a hidden (dot) folder inside your home folder (unless `--allow-dotfiles`). These checks compare the folders themselves, not only their names, so such a folder is refused under another name too (such as `/System/Volumes/Data/Users/you` on macOS, or a bind mount); on Windows, allowed and download folders written as network or device paths (`\\server\share`, `\\?\…`) are refused. Inside an allowed folder it still refuses hidden files, symlinks that lead outside, hard-linked files, anything that is not a regular file, and names that look like secrets (SSH keys, `.pem` / `.p12` / `.key` files, credentials, keychains, wallet and cookie files, and similar).
 
 Before each upload the bridge asks you to confirm in the client when the client supports it (`AGENTFY_CONFIRM_UPLOADS=auto`, the default). `always` refuses uploads when the client cannot ask; `never` skips the question.
 
@@ -119,21 +119,21 @@ Command-line flags win over environment variables.
 | `--exclude-tags <a,b>`     |                           | none                      | Hide tools with any of these tags.                                                                        |
 | `--include-tools <n1,n2>`  |                           | all                       | Only these tools.                                                                                         |
 | `--exclude-tools <n1,n2>`  |                           | none                      | Hide these tools (excludes always win).                                                                   |
-| `--read-only`              |                           | off                       | Only tools the dashboard marks read-only.                                                                 |
+| `--read-only`              |                           | off                       | Only tools the dashboard marks read-only (a filter, not a permission; see below).                         |
 | `--catalog-refresh-s <n>`  |                           | the dashboard's (600)     | Tool list refresh interval in seconds; `0` disables the timer.                                            |
 | `--allow-insecure-http`    |                           | off                       | Allow `http://` to a non-loopback dashboard (sends your key unencrypted).                                 |
 | `--log-level <level>`      | `MCP_LOG_LEVEL`           | `info`                    | `debug`, `info`, `warn` or `error`. Logs go to stderr.                                                    |
 | `--version`, `-v`          |                           |                           | Print the version.                                                                                        |
 | `--help`, `-h`             |                           |                           | Print help.                                                                                               |
 
-Invalid values stop the bridge with a message naming the flag or variable (exit code 2); out-of-range numbers are clamped with a warning. Filtered-out tools are not listed, and calling one anyway returns `[bridge.tool_filtered]`. The filter flags have no environment form; a config that uses them needs this major version, e.g. `"args": ["-y", "agentfy-mcp-server@6", "--include-tags", "core,screen,input"]`.
+Invalid values stop the bridge with a message naming the flag or variable (exit code 2); out-of-range numbers are clamped with a warning. Filtered-out tools are not listed, and calling one anyway returns `[bridge.tool_filtered]`. `--read-only` filters the tools the bridge lists. It is not an authorization boundary; for a strictly look-only agent, use a viewer-role API key. The filter flags have no environment form; a config that uses them needs this major version, e.g. `"args": ["-y", "agentfy-mcp-server@6", "--include-tags", "core,screen,input"]`.
 
 ## Security model
 
 - **No network listener.** The bridge speaks MCP over stdio only. The SSE transport was removed in 6.0.0 because it relayed your API key to anyone who could reach the port.
 - **Your API key goes only to your dashboard**, over HTTPS (plain `http://` only for loopback addresses or with `--allow-insecure-http`). Redirects are refused, so the key never follows a redirect to another host. The key is never logged.
 - **Device content is untrusted.** Screens, text, clipboard contents and files from a device can contain instructions written by anyone. The dashboard's server instructions and tool results say so, but review what the agent does, keep confirmation prompts for destructive tools on, and prefer API keys limited to the devices the agent needs.
-- **Local reads are opt-in and confined** to the folders you allow, with the checks listed under [Local files](#local-files). Paths are checked lexically before the filesystem is touched (network shares, device paths and alternate data streams are refused on Windows), then resolved, then the file is opened without following symlinks and checked again after opening; every byte is read from that one open file. Only the file name leaves this computer, never the path.
+- **Local reads are opt-in and confined** to the folders you allow, with the checks listed under [Local files](#local-files). Paths are checked lexically before the filesystem is touched (network shares, device paths and alternate data streams are refused on Windows), then resolved, then the file is opened without following symlinks and checked again after opening; every byte is read from that one open file. Only the file name is sent to the dashboard, never the path.
 - **Uploads are confirmed** through the client when it supports MCP elicitation.
 - **Downloads never overwrite** and never create executable names; partial downloads live in the download folder as hidden `.agentfy-*` files (so an interrupted transfer can resume); ones older than an hour are removed before the next download.
 - **No telemetry.** The bridge talks to your dashboard URL and nothing else.
@@ -142,16 +142,17 @@ Remaining risks you should know about: anyone who can already write inside an al
 
 ## What is sent where
 
-| Data                                                                                                              | Goes to                                                                         |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| API key and bridge name/version                                                                                   | Dashboard, on every request (`X-API-Key`, `X-Agentfy-Bridge`)                   |
-| What this bridge supports (`X-Agentfy-Bridge-Caps`)                                                               | Dashboard, when fetching the tool list and on tool calls to a current dashboard |
-| A random session id (one per bridge run) and your MCP client's name/version                                       | Dashboard, on tool calls to a current dashboard (audit log)                     |
-| Tool arguments the model chose                                                                                    | Dashboard (local file paths are removed first)                                  |
-| Bytes, sanitized name and SHA-256 of a file you upload                                                            | Dashboard → the device's Agentfy sandbox                                        |
-| Device files you download                                                                                         | The download folder on this computer                                            |
-| Tool results (text, device screenshots, saved-file paths)                                                         | Your MCP client, and through it the model provider                              |
-| Logs (tool, duration, status, sizes; never arguments, file contents or the key; full local paths only at `debug`) | stderr of the bridge process                                                    |
+| Data                                                                                                              | Goes to                                                                           |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| API key and bridge name/version                                                                                   | Dashboard, on every request (`X-API-Key`, `X-Agentfy-Bridge`)                     |
+| What this bridge supports (`X-Agentfy-Bridge-Caps`)                                                               | Dashboard, when fetching the tool list and on tool calls to a current dashboard   |
+| A random session id (one per bridge run) and your MCP client's name/version                                       | Dashboard, on tool calls to a current dashboard (audit log)                       |
+| Tool arguments the model chose                                                                                    | Dashboard (local file paths are removed first)                                    |
+| Bytes, sanitized name and SHA-256 of a file you upload                                                            | Dashboard → the device's Agentfy sandbox                                          |
+| Device files you download                                                                                         | The download folder on this computer                                              |
+| Server instructions on a current dashboard, including the allowed folders and the download folder as full paths   | Your MCP client, and through it the model provider, at the start of every session |
+| Tool results (text, device screenshots, saved-file paths)                                                         | Your MCP client, and through it the model provider                                |
+| Logs (tool, duration, status, sizes; never arguments, file contents or the key; full local paths only at `debug`) | stderr of the bridge process                                                      |
 
 The dashboard keeps an audit log of every tool call made with your key, including file transfers.
 
