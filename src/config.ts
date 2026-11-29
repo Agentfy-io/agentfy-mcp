@@ -581,7 +581,20 @@ export function isForbiddenRoot(
   const homes = [
     ...new Set([ctx.home, ctx.homeReal].filter((h): h is string => !!h)),
   ];
-  for (const home of homes) {
+  // macOS: the data volume holds home under a second name, so a folder
+  // above it (`/System/Volumes`, `/System`) contains home too.
+  const homeNames =
+    ctx.platform === "darwin"
+      ? [
+          ...homes,
+          ...homes
+            .filter(
+              (h) => h.startsWith("/") && !isWithin(DARWIN_DATA_VOLUME, h, p),
+            )
+            .map((h) => DARWIN_DATA_VOLUME + h),
+        ]
+      : homes;
+  for (const home of homeNames) {
     if (isWithin(r, home, p)) return HOME_RULE;
   }
 
@@ -718,6 +731,14 @@ export interface RootGuards {
   readonly containsHome: ReadonlySet<string>;
   /** Folders a root must not be or lie in → the rule text. */
   readonly inside: ReadonlyMap<string, string>;
+  /**
+   * One relative path per mount point on home's chain (a folder whose
+   * device differs from its parent's): the mount point's name and the
+   * rest of the way to home. A root holding the mount's source under that
+   * name (`/mnt/disk` when `/home` is bound from `/mnt/disk/home`) reaches
+   * home at `<root>/<tail>` (here `home/<me>`). See {@link TailProbe}.
+   */
+  readonly homeTails: readonly string[];
 }
 
 /** Assembles {@link RootGuards} from stat results in {@link guardTargets} order. */
@@ -725,11 +746,21 @@ export function buildRootGuards(
   targets: { homeChain: readonly string[]; inside: readonly GuardTarget[] },
   homeChainStats: ReadonlyArray<StatIdentity | undefined>,
   insideStats: ReadonlyArray<StatIdentity | undefined>,
+  platform: NodeJS.Platform,
 ): RootGuards {
+  const p = pathFor(platform);
   const containsHome = new Set<string>();
   for (const st of homeChainStats) {
     const k = identityKey(st);
     if (k) containsHome.add(k);
+  }
+  const chain = targets.homeChain;
+  const homeTails: string[] = [];
+  for (let i = 0; i + 1 < chain.length; i++) {
+    const a = homeChainStats[i];
+    const b = homeChainStats[i + 1];
+    if (a && b && a.dev !== b.dev)
+      homeTails.push(p.relative(chain[i + 1] as string, chain[0] as string));
   }
   const inside = new Map<string, string>();
   targets.inside.forEach((t, i) => {
@@ -738,14 +769,30 @@ export function buildRootGuards(
     const k = identityKey(st);
     if (k && t.rule && !inside.has(k)) inside.set(k, t.rule);
   });
-  return { home: identityKey(homeChainStats[0]), containsHome, inside };
+  return {
+    home: identityKey(homeChainStats[0]),
+    containsHome,
+    inside,
+    homeTails,
+  };
+}
+
+/** `<root>/<tail>` for one of {@link RootGuards.homeTails}, resolved. */
+export interface TailProbe {
+  /** Its realpath. */
+  readonly real: string;
+  /** lstat of that realpath. */
+  readonly st: StatIdentity | undefined;
 }
 
 /**
  * The identity rules for `r` (absolute, a realpath). `chainStats` are
- * lstat results for {@link ancestry}(r), r first. Refuses r when it is
- * the home folder, an ancestor of it or the filesystem root; when r or
- * an ancestor is a guarded folder; and, unless `allowDotfiles`, when the
+ * lstat results for {@link ancestry}(r), r first; `tails` are probes of
+ * `r` joined with each of `guards.homeTails` (undefined when it does not
+ * resolve). Refuses r when it is the home folder, an ancestor of it or
+ * the filesystem root; when a probe that stays inside r is the home
+ * folder (r holds the source of a mount on home's chain); when r or an
+ * ancestor is a guarded folder; and, unless `allowDotfiles`, when the
  * part of r below an ancestor that is the home folder has a dot segment.
  */
 export function identityRule(
@@ -754,11 +801,23 @@ export function identityRule(
   guards: RootGuards,
   allowDotfiles: boolean,
   platform: NodeJS.Platform,
+  tails: ReadonlyArray<TailProbe | undefined> = [],
 ): string | null {
   const p = pathFor(platform);
   const chain = ancestry(r, platform);
   const keys = chain.map((_, i) => identityKey(chainStats[i]));
   if (keys[0] && guards.containsHome.has(keys[0])) return HOME_RULE;
+  for (const t of tails) {
+    // A probe that resolves outside r went through a symlink, and reads
+    // never follow one out of r.
+    if (
+      t &&
+      guards.home &&
+      identityKey(t.st) === guards.home &&
+      isWithin(r, t.real, p)
+    )
+      return HOME_RULE;
+  }
   for (const k of keys) {
     const rule = k ? guards.inside.get(k) : undefined;
     if (rule) return rule;
@@ -805,7 +864,16 @@ function rootGuardsSync(
     t,
     t.homeChain.map((d) => statIdentitySync(d, false)),
     t.inside.map((g) => statIdentitySync(g.path, g.follow)),
+    ctx.platform,
   );
+}
+
+/** {@link TailProbe} with synchronous fs calls (startup). */
+function tailProbeSync(p: string): TailProbe | undefined {
+  const real = realpathOrUndefined(p);
+  return real === undefined
+    ? undefined
+    : { real, st: statIdentitySync(real, false) };
 }
 
 export interface AllowedRoot {
@@ -881,6 +949,9 @@ export function resolveLocalFiles(
           guards,
           options.allowDotfiles,
           ctx.platform,
+          guards.homeTails.map((t) =>
+            tailProbeSync(pathFor(ctx.platform).join(real, t)),
+          ),
         );
       }
       if (rule) throw refuse(dir, rule);

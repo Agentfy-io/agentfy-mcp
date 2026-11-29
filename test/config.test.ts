@@ -453,6 +453,28 @@ describe("isForbiddenRoot", () => {
       "the firmlink rule is macOS only",
     );
   });
+
+  test("darwin: a folder above the data volume contains home through it", () => {
+    // /System/Volumes/Data/Users/me is home, so /System/Volumes holds it.
+    for (const r of ["/System/Volumes", "/System"]) {
+      assert.match(isForbiddenRoot(r, posix, false) ?? "", /home folder/, r);
+      assert.equal(
+        isForbiddenRoot(r, { ...posix, platform: "linux" }, false),
+        null,
+        "macOS only",
+      );
+    }
+    const real: RootContext = { ...posix, homeReal: "/Users/me" };
+    assert.match(
+      isForbiddenRoot("/System/Volumes", real, false) ?? "",
+      /home folder/,
+    );
+    assert.equal(isForbiddenRoot("/System/Library", posix, false), null);
+    assert.equal(
+      isForbiddenRoot("/System/Volumes/Preboot", posix, false),
+      null,
+    );
+  });
 });
 
 describe("resolveLocalFiles: startup checks", () => {
@@ -639,6 +661,79 @@ describe("resolveLocalFiles: startup checks", () => {
     });
   });
 
+  /**
+   * Runs `fn` while every folder in or below a `mounts` entry reports
+   * another device (a mount point on home's chain), and lstat of each
+   * alias reports its target, the way the source of a bind mount does.
+   */
+  const withMounts = <T>(
+    mounts: readonly string[],
+    aliases: Record<string, string>,
+    fn: () => T,
+  ): T => {
+    const lstatSync = fs.lstatSync;
+    const realpath = fs.realpathSync.native;
+    const m = mock.method(fs, "lstatSync", ((
+      p: fs.PathLike,
+      o?: fs.StatSyncOptions,
+    ) => {
+      const target = aliases[String(p)] ?? String(p);
+      const st = lstatSync.call(fs, target, o) as fs.BigIntStats;
+      let real = target;
+      try {
+        real = path.join(realpath(path.dirname(target)), path.basename(target));
+      } catch {
+        /* keep target */
+      }
+      const shifted = mounts.some(
+        (mp) => real === mp || real.startsWith(mp + path.sep),
+      );
+      if (!shifted || !o?.bigint) return st;
+      return Object.create(st, { dev: { value: st.dev + 1000n } });
+    }) as typeof fs.lstatSync);
+    try {
+      return fn();
+    } finally {
+      m.mock.restore();
+    }
+  };
+
+  test("a folder holding the source of a mount on home's chain, under the mount point's name, is refused", () => {
+    // home is a mount point bound from <disk-a>/me.
+    const diskA = path.join(tmp, "disk-a");
+    fs.mkdirSync(path.join(diskA, "me"), { recursive: true });
+    fs.mkdirSync(path.join(diskA, "other"), { recursive: true });
+    withMounts([home], { [path.join(diskA, "me")]: home }, () => {
+      const e = configError(() => resolveLocalFiles(opts([diskA]), ctx));
+      assert.equal(e.exitCode, 2);
+      assert.match(e.message, /home folder/);
+      const ok = resolveLocalFiles(opts([path.join(diskA, "other")]), ctx);
+      assert.equal(ok.allowRoots.length, 1, "a sibling of the source is fine");
+    });
+
+    // home's parent is a mount point bound from <disk-b>/home; a symlink
+    // named like it inside a root does not put home inside that root.
+    const parent = path.dirname(home);
+    const diskB = path.join(tmp, "disk-b");
+    const linkRoot = path.join(tmp, "link-root");
+    fs.mkdirSync(path.join(diskB, "home", "me"), { recursive: true });
+    fs.mkdirSync(linkRoot);
+    fs.symlinkSync(parent, path.join(linkRoot, path.basename(parent)));
+    withMounts(
+      [parent],
+      {
+        [path.join(diskB, "home")]: parent,
+        [path.join(diskB, "home", "me")]: home,
+      },
+      () => {
+        const e = configError(() => resolveLocalFiles(opts([diskB]), ctx));
+        assert.match(e.message, /home folder/);
+        const ok = resolveLocalFiles(opts([linkRoot]), ctx);
+        assert.equal(ok.allowRoots.length, 1, "a symlink is not a mount");
+      },
+    );
+  });
+
   test("win32: network and device paths are refused as written, before anything touches them", () => {
     const win: RootContext = {
       home: "C:\\Users\\me",
@@ -687,6 +782,8 @@ describe("resolveLocalFiles: startup checks", () => {
       const data = "/System/Volumes/Data";
       for (const [dir, rule] of [
         [data, /filesystem root/],
+        ["/System/Volumes", /home folder/],
+        ["/System", /home folder/],
         [data + home, /home folder/],
         [data + path.dirname(home), /home folder/],
         [data + path.join(home, "Library", "x"), /~\/Library/],
@@ -703,6 +800,7 @@ describe("resolveLocalFiles: startup checks", () => {
       const me = os.homedir();
       const real: RootContext = { home: me, platform: "darwin", env: {} };
       const dirs = [
+        "/System/Volumes",
         data + me,
         data + path.dirname(me),
         data + path.join(me, "Library", "Preferences"),

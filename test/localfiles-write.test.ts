@@ -401,6 +401,44 @@ describe("C3.2 download loop", () => {
     assert.ok(fs.existsSync(path.join(ok, "f.bin.bin")));
   });
 
+  test("a download folder holding the source of a mount on home's chain (same name) is refused", async () => {
+    // home is a mount point (its own device) bound from <disk>/home.
+    const disk = path.join(tmp, "disk");
+    const source = path.join(disk, "home");
+    fs.mkdirSync(source, { recursive: true });
+    const spy = spyFs({
+      lstat: async (p) => {
+        const target = p === source ? home : p;
+        const st = await nodeFs.lstat(target);
+        const mounted = target === home || target.startsWith(home + path.sep);
+        return mounted
+          ? (Object.create(st, { dev: { value: st.dev + 1000n } }) as typeof st)
+          : st;
+      },
+    });
+    await start(
+      { localFiles: localFiles({ downloadDir: disk }) },
+      { fs: spy.fs },
+    );
+    let r = await download();
+    assert.deepEqual(texts(r), [refusedText(disk, HOME_RULE)]);
+    await bridge?.close();
+    bridge = undefined;
+
+    const ok = path.join(disk, "dl");
+    await start(
+      { localFiles: localFiles({ downloadDir: ok }) },
+      { fs: spy.fs },
+    );
+    r = await download();
+    assert.equal(
+      r.isError,
+      undefined,
+      "a new folder next to the source is fine",
+    );
+    assert.ok(fs.existsSync(path.join(ok, "f.bin.bin")));
+  });
+
   const protocolCases: Array<
     [string, (b: Record<string, unknown>, i: number) => void]
   > = [

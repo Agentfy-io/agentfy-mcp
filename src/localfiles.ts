@@ -45,6 +45,7 @@ import {
   type RootContext,
   type RootGuards,
   type StatIdentity,
+  type TailProbe,
 } from "./config.js";
 import { logger } from "./utils/logger.js";
 
@@ -667,16 +668,15 @@ export class DownloadStore {
       const lexical = isForbiddenRoot(r, ctx, this.allowDotfiles);
       if (lexical) return lexical;
       guards ??= this.rootGuards(ctx, homeReal ?? ctx.home);
-      const chain = await Promise.all(
-        ancestry(r, ctx.platform).map((d) => this.identityOf(d, false)),
-      );
-      return identityRule(
-        r,
-        chain,
-        await guards,
-        this.allowDotfiles,
-        ctx.platform,
-      );
+      const g = await guards;
+      const p = pathFor(ctx.platform);
+      const [chain, tails] = await Promise.all([
+        Promise.all(
+          ancestry(r, ctx.platform).map((d) => this.identityOf(d, false)),
+        ),
+        Promise.all(g.homeTails.map((t) => this.tailProbe(p.join(r, t)))),
+      ]);
+      return identityRule(r, chain, g, this.allowDotfiles, ctx.platform, tails);
     };
   }
 
@@ -692,7 +692,17 @@ export class DownloadStore {
       t,
       await Promise.all(t.homeChain.map((d) => this.identityOf(d, false))),
       await Promise.all(t.inside.map((g) => this.identityOf(g.path, g.follow))),
+      ctx.platform,
     );
+  }
+
+  private async tailProbe(p: string): Promise<TailProbe | undefined> {
+    try {
+      const real = await this.fs.realpath(p);
+      return { real, st: await this.identityOf(real, false) };
+    } catch {
+      return undefined;
+    }
   }
 
   private async identityOf(
