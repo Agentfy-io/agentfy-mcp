@@ -737,6 +737,8 @@ export interface RootGuards {
    * rest of the way to home. A root holding the mount's source under that
    * name (`/mnt/disk` when `/home` is bound from `/mnt/disk/home`) reaches
    * home at `<root>/<tail>` (here `home/<me>`). See {@link TailProbe}.
+   * A bind mount within one filesystem keeps its parent's device, so it
+   * adds no tail and its source's parent is not detected.
    */
   readonly homeTails: readonly string[];
 }
