@@ -17,7 +17,12 @@ import {
   v2Tool,
   type WireTool,
 } from "./helpers/catalogues.js";
-import { startBridge, waitFor, type TestBridge } from "./helpers/bridge.js";
+import {
+  startBridge,
+  texts,
+  waitFor,
+  type TestBridge,
+} from "./helpers/bridge.js";
 import {
   MockDashboard,
   type RecordedRequest,
@@ -300,5 +305,190 @@ describe("mode switches through the server", () => {
       "wire annotations win in v2",
     );
     assert.equal(v2.tools[0]?.title, "tool_a title");
+  });
+});
+
+describe("C1 stale-list handling (409 mcp.catalog_stale, v2 route-404)", () => {
+  let dash: MockDashboard;
+  let bridge: TestBridge;
+  let body: Record<string, unknown>;
+  const stale = (hash: string | null) => ({
+    status: 409,
+    json: {
+      success: false,
+      error: "mcp.catalog_stale",
+      error_code: "mcp.catalog_stale",
+      message: "The tool list changed; refresh the catalogue.",
+      retryable: true,
+      details: { catalog_hash: hash },
+    },
+  });
+  const call = () =>
+    bridge.mcp.callTool({ name: "tool_a", arguments: { device_id: "d-1" } });
+  const posts = () => dash.requests.filter((r) => r.method === "POST");
+
+  before(async () => {
+    dash = await MockDashboard.start();
+    dash.catalogue = () => ({ json: body });
+  });
+  after(() => dash.close());
+  beforeEach(async () => {
+    await bridge?.close();
+    dash.requests.length = 0;
+    body = v2Body([v2Tool("tool_a")], { hash: "1111111111111111" });
+    bridge = await startBridge(dash);
+    dash.requests.length = 0;
+  });
+
+  test("unchanged tool entry → one silent retry with the new hash", async () => {
+    let n = 0;
+    dash.invoke = () => {
+      n++;
+      if (n === 1) {
+        body = v2Body([v2Tool("tool_a")], { hash: "2222222222222222" });
+        return stale("2222222222222222");
+      }
+      return { json: { success: true, data: { ok: 1 } } };
+    };
+    const r = await call();
+    assert.equal(r.isError, undefined);
+    assert.deepEqual(r.content, [{ type: "text", text: '{"ok":1}' }]);
+    assert.deepEqual(dash.log(), [
+      "POST /api/mcp/v2/invoke/tool_a",
+      "GET /api/mcp/tools",
+      "POST /api/mcp/v2/invoke/tool_a",
+    ]);
+    assert.equal(posts()[0]?.headers["x-agentfy-catalog"], "1111111111111111");
+    assert.equal(posts()[1]?.headers["x-agentfy-catalog"], "2222222222222222");
+    assert.equal(posts()[0]?.body, posts()[1]?.body, "same arguments");
+  });
+
+  test("E4: a refetch of the same list (304) retries once with the same hash", async () => {
+    dash.catalogue = () => ({ json: body, etag: "1111111111111111" });
+    let n = 0;
+    dash.invoke = () =>
+      ++n === 1
+        ? stale("1111111111111111")
+        : { json: { success: true, data: 1 } };
+    const r = await call();
+    assert.equal(r.isError, undefined);
+    assert.deepEqual(dash.log(), [
+      "POST /api/mcp/v2/invoke/tool_a",
+      "GET /api/mcp/tools",
+      "POST /api/mcp/v2/invoke/tool_a",
+    ]);
+    assert.equal(posts()[1]?.headers["x-agentfy-catalog"], "1111111111111111");
+    dash.catalogue = () => ({ json: body });
+  });
+
+  test("changed tool entry → [bridge.catalog_changed] and list_changed, no retry", async () => {
+    dash.invoke = () => {
+      body = v2Body([v2Tool("tool_a", { description: "now different" })], {
+        hash: "3333333333333333",
+      });
+      return stale("3333333333333333");
+    };
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.deepEqual(r.content, [
+      {
+        type: "text",
+        text: "[bridge.catalog_changed] the Agentfy tool list changed; re-read the tool descriptions before acting",
+      },
+    ]);
+    assert.equal(posts().length, 1);
+    await waitFor(() => bridge.listChanged() === 1);
+    const { tools } = await bridge.mcp.listTools();
+    assert.equal(tools[0]?.description, "now different");
+  });
+
+  test("changed wire caps → [bridge.catalog_changed]", async () => {
+    dash.invoke = () => {
+      body = v2Body([v2Tool("tool_a")], {
+        hash: "4444444444444444",
+        caps: ["wire-v2"],
+      });
+      return stale("4444444444444444");
+    };
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.match(texts(r)[0] ?? "", /^\[bridge\.catalog_changed\]/);
+    assert.equal(posts().length, 1);
+  });
+
+  test("a second stale reply is not retried again", async () => {
+    dash.invoke = () => {
+      body = v2Body([v2Tool("tool_a")], {
+        hash: `${posts().length}`.repeat(16),
+      });
+      return stale(null);
+    };
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.deepEqual(texts(r), [
+      "[mcp.catalog_stale] The tool list changed; refresh the catalogue. (retryable)",
+    ]);
+    assert.equal(posts().length, 2);
+  });
+
+  test("route-404 on the v2 path → refresh to legacy, [bridge.catalog_changed], never executed twice", async () => {
+    dash.invoke = (req) => {
+      if (req.path.startsWith("/api/mcp/v2/")) {
+        body = legacyBody([v2Tool("tool_a")]);
+        return { status: 404, json: { success: false, error: "Not found" } };
+      }
+      return { json: { success: true, data: "legacy ran" } };
+    };
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.match(texts(r)[0] ?? "", /^\[bridge\.catalog_changed\]/);
+    assert.deepEqual(dash.log(), [
+      "POST /api/mcp/v2/invoke/tool_a",
+      "GET /api/mcp/tools",
+    ]);
+    assert.equal(bridge.catalogue.mode.kind, "legacy");
+    await waitFor(() => bridge.listChanged() === 1);
+
+    // The next call uses the legacy path.
+    const again = await call();
+    assert.deepEqual(again.content, [{ type: "text", text: "legacy ran" }]);
+    assert.equal(posts()[1]?.path, "/api/mcp/invoke/tool_a");
+  });
+
+  test("a 404 with an error_code is not a route-404 (no refresh)", async () => {
+    dash.invoke = () => ({
+      status: 404,
+      json: {
+        success: false,
+        error_code: "devices.device_not_found",
+        message: "no such device",
+      },
+    });
+    const r = await call();
+    assert.deepEqual(texts(r), ["[devices.device_not_found] no such device"]);
+    assert.deepEqual(dash.log(), ["POST /api/mcp/v2/invoke/tool_a"]);
+  });
+
+  test("legacy mode never treats a 409 or 404 as a stale list", async () => {
+    body = legacyBody([v2Tool("tool_a")]);
+    await bridge.close();
+    bridge = await startBridge(dash);
+    dash.requests.length = 0;
+    dash.invoke = () => stale("x");
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.deepEqual(dash.log(), ["POST /api/mcp/invoke/tool_a"]);
+  });
+
+  test("a failed refresh renders the stale error without retrying", async () => {
+    dash.invoke = () => {
+      dash.catalogue = () => ({ status: 500, json: { success: false } });
+      return stale(null);
+    };
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.match(texts(r)[0] ?? "", /^\[mcp\.catalog_stale\]/);
+    assert.equal(posts().length, 1);
+    dash.catalogue = () => ({ json: body });
   });
 });

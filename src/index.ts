@@ -83,6 +83,9 @@ async function main(): Promise<void> {
     catalogue,
     client,
     timeoutFloorMs: options.timeoutMs,
+    maxCallS: options.maxCallS,
+    localFiles,
+    confirmUploads: options.confirmUploads,
   });
   await server.connect(new StdioServerTransport());
   catalogue.start();

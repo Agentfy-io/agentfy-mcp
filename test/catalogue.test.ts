@@ -670,7 +670,7 @@ describe("refresh", () => {
     assert.equal(dash.requestsTo("/api/mcp/tools").length, 3);
   });
 
-  test("a route-404 without error_code does not count as tool_not_found", async () => {
+  test("a route-404 without error_code is a stale list, not tool_not_found", async () => {
     dash.invoke = () => ({
       status: 404,
       json: { success: false, error: "Not found" },
@@ -680,7 +680,25 @@ describe("refresh", () => {
       arguments: { device_id: "d-1" },
     });
     await settle();
-    assert.equal(dash.requestsTo("/api/mcp/tools").length, 1);
+    // C1: one stale-list refresh (304, unchanged) and one retried invoke.
+    assert.equal(dash.requestsTo("/api/mcp/tools").length, 2);
+    assert.equal(dash.requests.filter((r) => r.method === "POST").length, 2);
+
+    // The tool_not_found throttle was not used up by the route-404.
+    dash.invoke = () => ({
+      status: 404,
+      json: {
+        success: false,
+        error_code: "mcp.tool_not_found",
+        message: "Unknown tool",
+      },
+    });
+    await bridge.mcp.callTool({
+      name: "tool_a",
+      arguments: { device_id: "d-1" },
+    });
+    await settle();
+    assert.equal(dash.requestsTo("/api/mcp/tools").length, 3);
   });
 });
 
