@@ -1,0 +1,150 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/mcp/tools",
+    "headers": {
+      "x-agentfy-bridge-caps": "wire-v2, content-v1, local-read-v1, local-write-v1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "data": {
+        "server": { "name": "agentfy", "version": "0.0.0-test" },
+        "wire": {
+          "version": 2,
+          "caps": ["wire-v2", "content-v1", "local-read-v1", "local-write-v1"],
+          "catalog_hash": "{{hash}}",
+          "refresh_after_s": 600,
+          "invoke_path": "/api/mcp/v2/invoke/"
+        },
+        "instructions": "test instructions",
+        "tenant_id": 1,
+        "user_id": 2,
+        "device_allowlist": null,
+        "tools": [
+          {
+            "name": "tool_a",
+            "title": "Tool A",
+            "description": "observable test tool",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "device_id": { "type": "string", "maxLength": 64 },
+                "observe": {
+                  "type": "boolean",
+                  "description": "Return the device screen after the action settles (default true). Pass false when chaining several actions."
+                },
+                "settle_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 5000,
+                  "description": "Max wait for the UI to settle before the screenshot (default per tool)."
+                }
+              },
+              "required": ["device_id"],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Tool A",
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "idempotentHint": false,
+              "openWorldHint": true
+            },
+            "timeout_ms": 35000,
+            "tags": ["input"],
+            "scope": "device",
+            "safety": "input",
+            "cost_hint": "low"
+          },
+          {
+            "name": "demo_upload",
+            "title": "Demo Upload",
+            "description": "upload test tool",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "device_id": { "type": "string", "maxLength": 64 },
+                "local_path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "local file",
+                  "x-agentfy-local-file": {
+                    "v": 1,
+                    "mode": "read",
+                    "content_arg": "data_b64",
+                    "offset_arg": "offset",
+                    "total_arg": "total_bytes",
+                    "final_arg": "final",
+                    "upload_id_arg": "upload_id",
+                    "name_arg": "source_name",
+                    "sha256_arg": "sha256",
+                    "chunk_bytes": 65536,
+                    "max_bytes": 209715200
+                  }
+                }
+              },
+              "required": ["device_id", "local_path"],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Demo Upload",
+              "readOnlyHint": false,
+              "destructiveHint": true,
+              "idempotentHint": false,
+              "openWorldHint": true
+            },
+            "timeout_ms": 30000,
+            "tags": ["files"],
+            "scope": "device",
+            "safety": "destructive",
+            "cost_hint": "medium"
+          },
+          {
+            "name": "demo_download",
+            "title": "Demo Download",
+            "description": "download test tool",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "device_id": { "type": "string", "maxLength": 64 },
+                "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                "save_as": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "save as",
+                  "x-agentfy-local-file": {
+                    "v": 1,
+                    "mode": "write",
+                    "max_bytes": 209715200,
+                    "offset_arg": "offset"
+                  }
+                }
+              },
+              "required": ["device_id", "path"],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Demo Download",
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "idempotentHint": true,
+              "openWorldHint": true
+            },
+            "timeout_ms": 30000,
+            "tags": ["files"],
+            "scope": "device",
+            "safety": "read",
+            "cost_hint": "medium"
+          }
+        ]
+      }
+    }
+  },
+  "expected_tools_list_names": ["tool_a", "demo_upload", "demo_download"],
+  "expected_no_keys_matching": "^x-agentfy-"
+}

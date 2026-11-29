@@ -1,6 +1,15 @@
-// MCP uses stdout for JSON-RPC protocol, so all logs must go to stderr
+// MCP uses stdout for JSON-RPC protocol, so all logs must go to stderr.
+// Never log tool arguments, payloads, local paths (except at debug) or
+// the API key.
 
-type LogLevel = "debug" | "info" | "warn" | "error";
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export const LOG_LEVELS: readonly LogLevel[] = [
+  "debug",
+  "info",
+  "warn",
+  "error",
+];
 
 const LEVEL_ORDER: Record<LogLevel, number> = {
   debug: 0,
@@ -9,8 +18,21 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
   error: 3,
 };
 
-const currentLevel: LogLevel =
-  (process.env.MCP_LOG_LEVEL as LogLevel) || "info";
+function isLogLevel(value: unknown): value is LogLevel {
+  return (
+    typeof value === "string" &&
+    (LOG_LEVELS as readonly string[]).includes(value)
+  );
+}
+
+let currentLevel: LogLevel = isLogLevel(process.env.MCP_LOG_LEVEL)
+  ? process.env.MCP_LOG_LEVEL
+  : "info";
+
+/** Applied after the CLI is parsed (imports run before argument parsing). */
+export function setLogLevel(level: LogLevel): void {
+  currentLevel = level;
+}
 
 function shouldLog(level: LogLevel): boolean {
   return LEVEL_ORDER[level] >= LEVEL_ORDER[currentLevel];
