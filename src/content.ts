@@ -9,6 +9,8 @@
 //   renderEnvelope()  rules 1, 3, 4 and 5 (rule 2, the stale-list
 //                     handling, and rule 6, the local-file loops, live in
 //                     src/invoke.ts)
+//   capResultSize()   final guard on every result: over 8 MiB of JSON →
+//                     `[bridge.result_too_large]` (the stdio line limit)
 //
 // Generic: no tool names, only the C4 protocol keys.
 
@@ -268,6 +270,29 @@ export function textResult(text: string): ToolResult {
 
 export function errorResult(text: string): ToolResult {
   return { content: [{ type: "text", text }], isError: true };
+}
+
+/**
+ * Largest serialized tools/call result, in UTF-8 bytes. The SDK's stdio
+ * reader closes the connection on a line over 10 MiB; this leaves room
+ * for the JSON-RPC envelope.
+ */
+export const MAX_RESULT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Final guard on every tools/call result: one whose JSON is over
+ * `max` UTF-8 bytes is replaced by `[bridge.result_too_large]`, so an
+ * oversized reply fails one call instead of the client connection.
+ */
+export function capResultSize(
+  result: ToolResult,
+  max = MAX_RESULT_BYTES,
+): ToolResult {
+  const bytes = Buffer.byteLength(JSON.stringify(result), "utf8");
+  if (bytes <= max) return result;
+  return errorResult(
+    `[bridge.result_too_large] the result is ${bytes} bytes, over the ${max}-byte limit of the stdio transport; narrow the query (limit / filters)`,
+  );
 }
 
 /** Compact JSON (no indentation) of `data`; strings pass through as-is. */

@@ -36,6 +36,7 @@ import { confirmUpload, type ElicitationHost } from "./confirm.js";
 import {
   appendToFirstText,
   BASE64_RE,
+  capResultSize,
   contentOf,
   type Envelope,
   errorCodeOf,
@@ -342,8 +343,23 @@ export class Invoker {
     }
   }
 
-  /** Handles one MCP tools/call. Never throws. */
+  /**
+   * Handles one MCP tools/call. Never throws. Every result passes the
+   * serialized-size guard ({@link capResultSize}) on the way out.
+   */
   async call(
+    name: string,
+    args: unknown,
+    ctx: CallContext,
+  ): Promise<ToolResult> {
+    const result = await this.dispatch(name, args, ctx);
+    const capped = capResultSize(result);
+    if (capped !== result)
+      logger.warn(`tools/call ${name}: result over the size limit, refused`);
+    return capped;
+  }
+
+  private async dispatch(
     name: string,
     args: unknown,
     ctx: CallContext,

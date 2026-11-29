@@ -12,7 +12,12 @@ import {
   validateContent,
 } from "../src/content.js";
 import { legacyBody, v2Body, v2Tool } from "./helpers/catalogues.js";
-import { settle, startBridge, type TestBridge } from "./helpers/bridge.js";
+import {
+  settle,
+  startBridge,
+  texts,
+  type TestBridge,
+} from "./helpers/bridge.js";
 import { MockDashboard } from "./helpers/mock-dashboard.js";
 
 const ORIGIN = "https://dash.test";
@@ -374,6 +379,46 @@ describe("rendering through the server", () => {
     });
     const r = await call();
     assert.deepEqual(r.content, [{ type: "text", text: "[1]" }]);
+  });
+
+  test("a result over 8 MiB serialized → [bridge.result_too_large]; the next call works", async () => {
+    bridge = await startBridge(dash);
+    const big = "x".repeat(11 * 1024 * 1024);
+    dash.invoke = () => ({ json: { success: true, data: big } });
+    const r = await call();
+    assert.equal(r.isError, true);
+    const [text] = texts(r);
+    assert.match(
+      text ?? "",
+      /^\[bridge\.result_too_large\] the result is \d+ bytes, over the 8388608-byte limit/,
+    );
+    // The JSON-RPC message the client received stays far below the limit.
+    const reply = bridge.received.find((m) => "id" in m && "result" in m);
+    assert.ok(reply);
+    assert.ok(Buffer.byteLength(JSON.stringify(reply)) < 8 * 1024 * 1024);
+
+    dash.invoke = () => ({ json: { success: true, data: { ok: 1 } } });
+    assert.deepEqual(texts(await call()), ['{"ok":1}']);
+  });
+
+  test("the limit counts serialized UTF-8 bytes, not characters", async () => {
+    bridge = await startBridge(dash);
+    // 1.5 Mi control characters: 1.5 Mi chars, but 6 bytes each once
+    // escaped in the JSON-RPC line.
+    const escaped = "\u0001".repeat(1.5 * 1024 * 1024);
+    dash.invoke = () => ({ json: { success: true, data: escaped } });
+    const r = await call();
+    assert.equal(r.isError, true);
+    assert.match(texts(r)[0] ?? "", /^\[bridge\.result_too_large\]/);
+  });
+
+  test("a 1 MiB result is returned unchanged", async () => {
+    bridge = await startBridge(dash);
+    const data = "y".repeat(1024 * 1024);
+    dash.invoke = () => ({ json: { success: true, data } });
+    const r = await call();
+    assert.equal(r.isError, undefined);
+    assert.deepEqual(r.content, [{ type: "text", text: data }]);
   });
 
   test("negotiated protocol version is recorded from initialize", async () => {

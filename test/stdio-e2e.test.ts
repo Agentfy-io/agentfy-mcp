@@ -129,6 +129,46 @@ describe("stdio end to end (src/index.ts)", () => {
     assert.ok(!stderr.includes("test-key"), "the API key is never logged");
   });
 
+  test("a result over the stdio line limit is refused and the connection survives", async () => {
+    // The SDK's stdio client closes the connection on a line > 10 MiB.
+    const big = "x".repeat(11 * 1024 * 1024);
+    const normal = dash.invoke;
+    dash.invoke = (req) =>
+      (JSON.parse(req.body) as { args?: { device_id?: string } }).args
+        ?.device_id === "d-big"
+        ? { json: { success: true, data: big } }
+        : normal(req);
+    const mcp = new Client({ name: "e2e-client", version: "9.8.7" });
+    let closed = false;
+    mcp.onclose = () => {
+      closed = true;
+    };
+    await mcp.connect(
+      spawnBridge({
+        DASHBOARD_URL: dash.url,
+        DASHBOARD_API_KEY: "test-key",
+        AGENTFY_NO_DOWNLOAD: "1",
+      }),
+    );
+    try {
+      const r = await mcp.callTool({
+        name: "tool_a",
+        arguments: { device_id: "d-big" },
+      });
+      assert.equal(r.isError, true);
+      assert.match(texts(r)[0] ?? "", /^\[bridge\.result_too_large\] /);
+      const again = await mcp.callTool({
+        name: "tool_a",
+        arguments: { device_id: "d-test" },
+      });
+      assert.deepEqual(texts(again), ['{"ok":true}']);
+      assert.equal(closed, false);
+    } finally {
+      dash.invoke = normal;
+      await mcp.close();
+    }
+  });
+
   test("a call still in flight does not keep the bridge alive after stdin closes", async () => {
     dash.requests.length = 0;
     const mcp = new Client({ name: "e2e-client", version: "9.8.7" });
