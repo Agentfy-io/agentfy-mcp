@@ -15,7 +15,7 @@ import {
 import type { LocalFilesConfig } from "../src/config.js";
 import type { BridgeCap } from "../src/http.js";
 import type { InvokerTestHooks } from "../src/invoke.js";
-import { downloadFileName, numberedName } from "../src/localfiles.js";
+import { downloadFileName, nodeFs, numberedName } from "../src/localfiles.js";
 import { canonicalJSON } from "../src/utils/json.js";
 import {
   downloadTool,
@@ -297,6 +297,55 @@ describe("C3.2 download loop", () => {
       /^\[bridge\.downloads_disabled\] cannot write /,
     );
     assert.equal(source.calls.length, 0);
+  });
+
+  test("a download folder that is another name for home, ~/Library or a dot folder (same dev/ino) → [bridge.downloads_disabled]", async () => {
+    // lstat of each alias reports its target's identity, the way a bind
+    // mount or a macOS firmlink (/System/Volumes/Data/…) does.
+    fs.mkdirSync(path.join(home, "Library"));
+    fs.mkdirSync(path.join(home, ".cache"));
+    const alias = path.join(tmp, "home-alias");
+    const libAlias = path.join(tmp, "lib-alias");
+    const dotAlias = path.join(tmp, "dot-alias");
+    for (const d of [alias, libAlias, dotAlias]) fs.mkdirSync(d);
+    const targets = new Map([
+      [alias, home],
+      [libAlias, path.join(home, "Library")],
+      [dotAlias, path.join(home, ".cache")],
+    ]);
+    const spy = spyFs({ lstat: (p) => nodeFs.lstat(targets.get(p) ?? p) });
+
+    for (const dir of [
+      alias,
+      path.join(alias, ".dl"),
+      path.join(libAlias, "dl"),
+      path.join(dotAlias, "dl"),
+    ]) {
+      await start(
+        { localFiles: localFiles({ downloadDir: dir }) },
+        { fs: spy.fs },
+      );
+      const r = await download();
+      assert.deepEqual(
+        texts(r),
+        [
+          `[bridge.downloads_disabled] cannot write ${dir} (macOS privacy settings?); start the bridge with --download-dir <folder>`,
+        ],
+        dir,
+      );
+      await bridge?.close();
+      bridge = undefined;
+    }
+    assert.equal(source.calls.length, 0, "nothing requested");
+
+    const ok = path.join(alias, "Downloads");
+    await start(
+      { localFiles: localFiles({ downloadDir: ok }) },
+      { fs: spy.fs },
+    );
+    const r = await download();
+    assert.equal(r.isError, undefined, "a plain folder below it is fine");
+    assert.ok(fs.existsSync(path.join(ok, "f.bin.bin")));
   });
 
   const protocolCases: Array<

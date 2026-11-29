@@ -18,10 +18,11 @@
 //
 // Writes (download direction), `DownloadStore`: the folder is created on
 // the first download only (mode 0700) and its realpath must pass
-// isForbiddenRoot; names are sanitized and get `.bin` unless their
-// extension is on the allowlist; data goes to `.agentfy-<key>.part`
-// (O_EXCL, 0600) with a `.agentfy-<key>.json` sidecar for resuming; the
-// final file is hard-linked into place (never overwriting) with mode 0644.
+// isForbiddenRoot and the identity rules; names are sanitized and get
+// `.bin` unless their extension is on the allowlist; data goes to
+// `.agentfy-<key>.part` (O_EXCL, 0600) with a `.agentfy-<key>.json`
+// sidecar for resuming; the final file is hard-linked into place (never
+// overwriting) with mode 0644.
 //
 // Only sanitized basenames ever leave this machine; full paths are logged
 // at debug level only.
@@ -33,9 +34,14 @@ import os from "node:os";
 import path from "node:path";
 import {
   type AllowedRoot,
+  ancestry,
+  buildRootGuards,
   defaultRootContext,
+  guardTargets,
+  identityRule,
   isForbiddenRoot,
   type RootContext,
+  type StatIdentity,
 } from "./config.js";
 import { logger } from "./utils/logger.js";
 
@@ -569,7 +575,8 @@ export class DownloadStore {
 
   /**
    * C3.3 write rule 1: `mkdir -p` (0700), then the realpath must pass
-   * isForbiddenRoot. Runs before every download; never at startup.
+   * isForbiddenRoot and the identity rules. Runs before every download;
+   * never at startup.
    */
   async ensureDir(): Promise<EnsureResult> {
     const disabled: EnsureResult = {
@@ -586,11 +593,12 @@ export class DownloadStore {
       const homeReal = await this.fs
         .realpath(this.rootContext.home)
         .catch(() => undefined);
-      const rule = isForbiddenRoot(
-        real,
-        { ...this.rootContext, ...(homeReal ? { homeReal } : {}) },
-        this.allowDotfiles,
-      );
+      const rule =
+        isForbiddenRoot(
+          real,
+          { ...this.rootContext, ...(homeReal ? { homeReal } : {}) },
+          this.allowDotfiles,
+        ) ?? (await this.identityRule(real, homeReal ?? this.rootContext.home));
       if (rule) {
         logger.warn(`Download folder refused: ${rule}.`);
         return disabled;
@@ -600,6 +608,38 @@ export class DownloadStore {
       logger.debug(`download folder: ${errnoOf(err) ?? String(err)}`);
       return disabled;
     }
+  }
+
+  /** C3.3 identity rules for the folder's realpath, through the fs seam. */
+  private async identityRule(
+    real: string,
+    homeReal: string,
+  ): Promise<string | null> {
+    const lfs = this.fs;
+    const idOf = async (
+      p: string,
+      follow: boolean,
+    ): Promise<StatIdentity | undefined> => {
+      try {
+        return await lfs.lstat(follow ? await lfs.realpath(p) : p);
+      } catch {
+        return undefined;
+      }
+    };
+    const ctx = this.rootContext;
+    const entries = this.allowDotfiles
+      ? []
+      : await lfs.readdir(homeReal).catch(() => [] as string[]);
+    const t = guardTargets(ctx, homeReal, entries, this.allowDotfiles);
+    const guards = buildRootGuards(
+      t,
+      await Promise.all(t.homeChain.map((d) => idOf(d, false))),
+      await Promise.all(t.inside.map((g) => idOf(g.path, g.follow))),
+    );
+    const chain = await Promise.all(
+      ancestry(real, ctx.platform).map((d) => idOf(d, false)),
+    );
+    return identityRule(real, chain, guards, this.allowDotfiles, ctx.platform);
   }
 
   /** Deletes part files and sidecars older than 1 h (not ones in use here). */

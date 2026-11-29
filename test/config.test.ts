@@ -418,6 +418,41 @@ describe("isForbiddenRoot", () => {
       "another drive does not contain home",
     );
   });
+
+  test("darwin: /System/Volumes/Data is a filesystem root and its names of home folders are checked too", () => {
+    const data = "/System/Volumes/Data";
+    assert.match(isForbiddenRoot(data, posix, false) ?? "", /filesystem root/);
+    assert.match(
+      isForbiddenRoot(`${data}/Users`, posix, false) ?? "",
+      /home folder/,
+    );
+    assert.match(
+      isForbiddenRoot(`${data}/Users/me`, posix, false) ?? "",
+      /home folder/,
+    );
+    assert.match(
+      isForbiddenRoot(`${data}/Users/me/Library/Preferences`, posix, false) ??
+        "",
+      /~\/Library/,
+    );
+    assert.match(
+      isForbiddenRoot(`${data}/Users/me/.config`, posix, false) ?? "",
+      /hidden/,
+    );
+    assert.equal(
+      isForbiddenRoot(`${data}/Users/me/agentfy-share`, posix, false),
+      null,
+    );
+    assert.equal(
+      isForbiddenRoot(
+        `${data}/Users/me`,
+        { ...posix, platform: "linux" },
+        false,
+      ),
+      null,
+      "the firmlink rule is macOS only",
+    );
+  });
 });
 
 describe("resolveLocalFiles: startup checks", () => {
@@ -536,6 +571,148 @@ describe("resolveLocalFiles: startup checks", () => {
     }
     assert.equal(fs.existsSync(downloadDir), false, "not created at startup");
   });
+
+  /**
+   * Runs `fn` while lstat of each alias reports the identity of its
+   * target, the way a bind mount or a firmlink does.
+   */
+  const withAliases = <T>(aliases: Record<string, string>, fn: () => T): T => {
+    const lstatSync = fs.lstatSync;
+    const m = mock.method(fs, "lstatSync", ((
+      p: fs.PathLike,
+      o?: fs.StatSyncOptions,
+    ) =>
+      lstatSync.call(fs, aliases[String(p)] ?? p, o)) as typeof fs.lstatSync);
+    try {
+      return fn();
+    } finally {
+      m.mock.restore();
+    }
+  };
+
+  test("another name for home, its parent, ~/Library or a dot folder under home is refused (dev/ino)", () => {
+    const bind = path.join(tmp, "bind");
+    const parentBind = path.join(tmp, "parent-bind");
+    const libBind = path.join(tmp, "lib-bind");
+    const sshBind = path.join(tmp, "ssh-bind");
+    for (const d of [
+      path.join(bind, "proj"),
+      path.join(bind, "work", ".hidden"),
+      parentBind,
+      path.join(libBind, "x"),
+      sshBind,
+    ]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+    const aliases = {
+      [bind]: home,
+      [parentBind]: path.dirname(home),
+      [libBind]: path.join(home, "Library"),
+      [sshBind]: path.join(home, ".ssh"),
+    };
+    withAliases(aliases, () => {
+      for (const [dir, rule] of [
+        [bind, /home folder/],
+        [parentBind, /home folder/],
+        [libBind, /~\/Library/],
+        [path.join(libBind, "x"), /~\/Library/],
+        [sshBind, /hidden/],
+        [path.join(bind, "work", ".hidden"), /hidden/],
+      ] as const) {
+        const e = configError(() => resolveLocalFiles(opts([dir]), ctx));
+        assert.equal(e.exitCode, 2);
+        assert.match(e.message, rule, dir);
+      }
+      const ok = resolveLocalFiles(opts([path.join(bind, "proj")]), ctx);
+      assert.equal(
+        ok.allowRoots.length,
+        1,
+        "a project folder under it is fine",
+      );
+      const dots = resolveLocalFiles(
+        opts([sshBind, path.join(bind, "work", ".hidden")], {
+          allowDotfiles: true,
+        }),
+        ctx,
+      );
+      assert.equal(dots.allowRoots.length, 2, "--allow-dotfiles permits both");
+    });
+  });
+
+  test("win32: network and device paths are refused as written, before anything touches them", () => {
+    const win: RootContext = {
+      home: "C:\\Users\\me",
+      platform: "win32",
+      env: {},
+    };
+    const spies = (
+      ["realpathSync", "statSync", "lstatSync", "readdirSync"] as const
+    ).map((m) => mock.method(fs, m));
+    const native = mock.method(fs.realpathSync, "native");
+    try {
+      for (const dir of [
+        "\\\\localhost\\C$\\Users\\me",
+        "//server/share/proj",
+        "\\\\?\\C:\\Users\\me\\proj",
+        "\\\\.\\C:\\proj",
+      ]) {
+        const e = configError(() => resolveLocalFiles(opts([dir]), win));
+        assert.equal(e.exitCode, 2);
+        assert.match(e.message, /network \(UNC\) or device path/, dir);
+      }
+      const e = configError(() =>
+        resolveLocalFiles(
+          opts([], { downloadDir: "\\\\localhost\\C$\\Users\\me\\dl" }),
+          win,
+        ),
+      );
+      assert.equal(e.exitCode, 2);
+      assert.match(e.message, /^Download folder .* network \(UNC\)/);
+      for (const s of [...spies, native]) {
+        for (const c of s.mock.calls) {
+          assert.doesNotMatch(String(c.arguments[0]), /^[\\/]{2}/);
+        }
+      }
+    } finally {
+      for (const s of [...spies, native]) s.mock.restore();
+    }
+  });
+
+  test(
+    "macOS: /System/Volumes/Data names of home and its folders are refused",
+    { skip: process.platform !== "darwin" },
+    () => {
+      // tmp lives under /private, which the data volume holds too, so
+      // `${data}${tmp}` is the same folder by another name.
+      const data = "/System/Volumes/Data";
+      for (const [dir, rule] of [
+        [data, /filesystem root/],
+        [data + home, /home folder/],
+        [data + path.dirname(home), /home folder/],
+        [data + path.join(home, "Library", "x"), /~\/Library/],
+        [data + path.join(home, ".ssh"), /hidden/],
+        [data + path.join(home, "work", ".hidden"), /hidden/],
+      ] as const) {
+        const e = configError(() => resolveLocalFiles(opts([dir]), ctx));
+        assert.match(e.message, rule, dir);
+      }
+      const ok = resolveLocalFiles(opts([data + path.join(home, "proj")]), ctx);
+      assert.equal(ok.allowRoots.length, 1);
+
+      // The real home folder (read-only checks).
+      const me = os.homedir();
+      const real: RootContext = { home: me, platform: "darwin", env: {} };
+      const dirs = [
+        data + me,
+        data + path.dirname(me),
+        data + path.join(me, "Library", "Preferences"),
+      ].filter((d) => fs.existsSync(d));
+      for (const dir of dirs) {
+        const e = configError(() => resolveLocalFiles(opts([dir]), real));
+        assert.match(e.message, /home folder|~\/Library/, dir);
+      }
+    },
+  );
 
   test("a forbidden download dir stops the bridge (exit 2)", () => {
     for (const d of [

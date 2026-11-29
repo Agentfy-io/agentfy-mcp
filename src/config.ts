@@ -537,11 +537,24 @@ function isWithin(
   return rel !== ".." && !rel.startsWith(".." + p.sep);
 }
 
+const ROOT_RULE = "it is a filesystem root";
+const HOME_RULE = "it is or contains your home folder";
+const HIDDEN_RULE =
+  "it is a hidden (dot) folder or inside one (start the bridge with --allow-dotfiles to permit it)";
+
+/**
+ * macOS: the data volume that `/Users`, `/private`, … are firmlinked
+ * into, so `/System/Volumes/Data/Users/me` is `/Users/me` by another
+ * name (realpath keeps whichever name it was given).
+ */
+const DARWIN_DATA_VOLUME = "/System/Volumes/Data";
+
 /**
  * C3.3: returns the violated rule for a folder that must never be an
  * allowed root or the download folder, or null when it is acceptable.
  * `r` must already be absolute (realpath for allow-dirs; resolved
- * lexically for the download folder).
+ * lexically for the download folder). Lexical only; aliases that need
+ * the filesystem to recognise are {@link identityRule}'s job.
  */
 export function isForbiddenRoot(
   r: string,
@@ -549,13 +562,25 @@ export function isForbiddenRoot(
   allowDotfiles: boolean,
 ): string | null {
   const p = pathFor(ctx.platform);
-  if (p.parse(r).root === r) return "it is a filesystem root";
+  if (p.parse(r).root === r) return ROOT_RULE;
+
+  if (ctx.platform === "darwin") {
+    if (r === DARWIN_DATA_VOLUME) return ROOT_RULE;
+    if (r.startsWith(DARWIN_DATA_VOLUME + "/")) {
+      const rule = isForbiddenRoot(
+        r.slice(DARWIN_DATA_VOLUME.length),
+        ctx,
+        allowDotfiles,
+      );
+      if (rule) return rule;
+    }
+  }
 
   const homes = [
     ...new Set([ctx.home, ctx.homeReal].filter((h): h is string => !!h)),
   ];
   for (const home of homes) {
-    if (isWithin(r, home, p)) return "it is or contains your home folder";
+    if (isWithin(r, home, p)) return HOME_RULE;
   }
 
   const sensitive: Array<[string, string]> = homes.map((h) => [
@@ -573,12 +598,212 @@ export function isForbiddenRoot(
     for (const home of homes) {
       if (!isWithin(home, r, p)) continue;
       const segments = p.relative(home, r).split(p.sep);
-      if (segments.some((s) => s.startsWith("."))) {
-        return "it is a hidden (dot) folder or inside one (start the bridge with --allow-dotfiles to permit it)";
-      }
+      if (segments.some((s) => s.startsWith("."))) return HIDDEN_RULE;
     }
   }
   return null;
+}
+
+/**
+ * C3.3 (win32): an allow-dir or download-dir value naming a network
+ * share or device (`\\server\share`, `//server`, `\\?\…`, `\\.\…`) is
+ * refused as written, before anything touches it, like a read path.
+ */
+export function networkPathRule(
+  value: string,
+  platform: NodeJS.Platform,
+): string | null {
+  if (platform === "win32" && /^[\\/]{2}/.test(value))
+    return "it is a network (UNC) or device path";
+  return null;
+}
+
+// ─── Allowed roots: identity rules (C3.3) ─────────────────────────────
+// The lexical rules compare path strings, so another name for the same
+// folder (a bind mount, a macOS firmlink, an admin share) can pass them.
+// These rules compare (dev, ino) instead. They need the filesystem, so
+// they run only where the bridge may touch it: the allow-dir startup
+// check and the download folder's lazy creation.
+
+/** The identity fields of a stat result. */
+export interface StatIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  isDirectory(): boolean;
+}
+
+/** Map key of a folder's identity; undefined when there is no inode number to compare. */
+export function identityKey(st: StatIdentity | undefined): string | undefined {
+  if (!st || st.ino === 0n) return undefined;
+  return `${st.dev}:${st.ino}`;
+}
+
+/** `dir` followed by each of its parents up to the filesystem root. */
+export function ancestry(dir: string, platform: NodeJS.Platform): string[] {
+  const p = pathFor(platform);
+  const out = [dir];
+  for (let d = dir, up = p.dirname(d); up !== d; d = up, up = p.dirname(d))
+    out.push(up);
+  return out;
+}
+
+/** One folder whose identity guards roots, with how to stat it. */
+export interface GuardTarget {
+  readonly path: string;
+  /** Rule text when a root is this folder or lies inside it; unset for the home chain. */
+  readonly rule?: string;
+  /** Stat through a symbolic link (realpath, then lstat). */
+  readonly follow: boolean;
+  /** Only counts when it is a directory. */
+  readonly dirOnly: boolean;
+}
+
+/**
+ * What {@link buildRootGuards} needs stat results for. `homeChain` is the
+ * home folder's realpath and its ancestors; `inside` lists `~/Library`,
+ * `%APPDATA%`, `%LOCALAPPDATA%` and, unless `allowDotfiles`, every dot
+ * entry directly under home (`homeEntries` is a listing of that folder).
+ */
+export function guardTargets(
+  ctx: RootContext,
+  homeReal: string,
+  homeEntries: readonly string[],
+  allowDotfiles: boolean,
+): { homeChain: string[]; inside: GuardTarget[] } {
+  const p = pathFor(ctx.platform);
+  const inside: GuardTarget[] = [
+    {
+      path: p.join(homeReal, "Library"),
+      rule: "it is inside ~/Library",
+      follow: true,
+      dirOnly: false,
+    },
+  ];
+  if (ctx.env.APPDATA)
+    inside.push({
+      path: ctx.env.APPDATA,
+      rule: "it is inside %APPDATA%",
+      follow: true,
+      dirOnly: false,
+    });
+  if (ctx.env.LOCALAPPDATA)
+    inside.push({
+      path: ctx.env.LOCALAPPDATA,
+      rule: "it is inside %LOCALAPPDATA%",
+      follow: true,
+      dirOnly: false,
+    });
+  if (!allowDotfiles) {
+    for (const name of homeEntries) {
+      // Not followed: a symlinked dot entry is just a name, and following
+      // it could put an ordinary folder (or `/`) on the guarded list.
+      if (name.startsWith("."))
+        inside.push({
+          path: p.join(homeReal, name),
+          rule: HIDDEN_RULE,
+          follow: false,
+          dirOnly: true,
+        });
+    }
+  }
+  return { homeChain: ancestry(homeReal, ctx.platform), inside };
+}
+
+export interface RootGuards {
+  /** Identity of the home folder. */
+  readonly home: string | undefined;
+  /** The home folder and each of its ancestors. */
+  readonly containsHome: ReadonlySet<string>;
+  /** Folders a root must not be or lie in → the rule text. */
+  readonly inside: ReadonlyMap<string, string>;
+}
+
+/** Assembles {@link RootGuards} from stat results in {@link guardTargets} order. */
+export function buildRootGuards(
+  targets: { homeChain: readonly string[]; inside: readonly GuardTarget[] },
+  homeChainStats: ReadonlyArray<StatIdentity | undefined>,
+  insideStats: ReadonlyArray<StatIdentity | undefined>,
+): RootGuards {
+  const containsHome = new Set<string>();
+  for (const st of homeChainStats) {
+    const k = identityKey(st);
+    if (k) containsHome.add(k);
+  }
+  const inside = new Map<string, string>();
+  targets.inside.forEach((t, i) => {
+    const st = insideStats[i];
+    if (t.dirOnly && !st?.isDirectory()) return;
+    const k = identityKey(st);
+    if (k && t.rule && !inside.has(k)) inside.set(k, t.rule);
+  });
+  return { home: identityKey(homeChainStats[0]), containsHome, inside };
+}
+
+/**
+ * The identity rules for `r` (absolute, a realpath). `chainStats` are
+ * lstat results for {@link ancestry}(r), r first. Refuses r when it is
+ * the home folder, an ancestor of it or the filesystem root; when r or
+ * an ancestor is a guarded folder; and, unless `allowDotfiles`, when the
+ * part of r below an ancestor that is the home folder has a dot segment.
+ */
+export function identityRule(
+  r: string,
+  chainStats: ReadonlyArray<StatIdentity | undefined>,
+  guards: RootGuards,
+  allowDotfiles: boolean,
+  platform: NodeJS.Platform,
+): string | null {
+  const p = pathFor(platform);
+  const chain = ancestry(r, platform);
+  const keys = chain.map((_, i) => identityKey(chainStats[i]));
+  if (keys[0] && guards.containsHome.has(keys[0])) return HOME_RULE;
+  for (const k of keys) {
+    const rule = k ? guards.inside.get(k) : undefined;
+    if (rule) return rule;
+  }
+  if (!allowDotfiles && guards.home) {
+    for (let i = 1; i < keys.length; i++) {
+      if (keys[i] !== guards.home) continue;
+      const below = p.relative(chain[i] as string, r).split(p.sep);
+      if (below.some((s) => s.startsWith("."))) return HIDDEN_RULE;
+    }
+  }
+  return null;
+}
+
+function statIdentitySync(
+  p: string,
+  follow: boolean,
+): StatIdentity | undefined {
+  try {
+    return follow
+      ? fs.statSync(p, { bigint: true })
+      : fs.lstatSync(p, { bigint: true });
+  } catch {
+    return undefined;
+  }
+}
+
+/** {@link guardTargets} + {@link buildRootGuards} with synchronous fs calls (startup). */
+function rootGuardsSync(
+  ctx: RootContext,
+  homeReal: string,
+  allowDotfiles: boolean,
+): RootGuards {
+  let entries: string[] = [];
+  if (!allowDotfiles) {
+    try {
+      entries = fs.readdirSync(homeReal);
+    } catch {
+      /* no listing: the dot entries stay unguarded by identity */
+    }
+  }
+  const t = guardTargets(ctx, homeReal, entries, allowDotfiles);
+  return buildRootGuards(
+    t,
+    t.homeChain.map((d) => statIdentitySync(d, false)),
+    t.inside.map((g) => statIdentitySync(g.path, g.follow)),
+  );
 }
 
 export interface AllowedRoot {
@@ -599,9 +824,11 @@ export interface LocalFilesConfig {
 
 /**
  * Startup checks (C3.3). Each allow-dir must exist, be a folder and pass
- * {@link isForbiddenRoot} after realpath; the download folder is only
- * checked lexically (no filesystem call touches it here). Any refusal is
- * a {@link ConfigError} with exit code 2 naming the rule.
+ * {@link isForbiddenRoot} and {@link identityRule} after realpath; the
+ * download folder is only checked lexically (no filesystem call touches
+ * it here; the identity rules run when it is created). On win32 both
+ * refuse network and device paths as written. Any refusal is a
+ * {@link ConfigError} with exit code 2 naming the rule.
  */
 export function resolveLocalFiles(
   options: Pick<
@@ -617,7 +844,15 @@ export function resolveLocalFiles(
       ...ctx,
       homeReal: ctx.homeReal ?? realpathOrUndefined(ctx.home),
     };
+    let guards: RootGuards | undefined;
+    const refuse = (dir: string, rule: string) =>
+      new ConfigError(
+        `Allowed folder "${dir}" refused: ${rule}. Allow a specific project folder instead.`,
+        2,
+      );
     for (const dir of options.allowDirs) {
+      const network = networkPathRule(dir, ctx.platform);
+      if (network) throw refuse(dir, network);
       const configured = path.resolve(expandHome(dir, ctx.home));
       let real: string;
       try {
@@ -631,23 +866,34 @@ export function resolveLocalFiles(
       if (!fs.statSync(real).isDirectory()) {
         throw new ConfigError(`Allowed folder "${dir}" is not a folder.`, 2);
       }
-      const rule = isForbiddenRoot(real, rootCtx, options.allowDotfiles);
-      if (rule) {
-        throw new ConfigError(
-          `Allowed folder "${dir}" refused: ${rule}. Allow a specific project folder instead.`,
-          2,
+      let rule = isForbiddenRoot(real, rootCtx, options.allowDotfiles);
+      if (!rule) {
+        guards ??= rootGuardsSync(
+          rootCtx,
+          rootCtx.homeReal ?? ctx.home,
+          options.allowDotfiles,
+        );
+        rule = identityRule(
+          real,
+          ancestry(real, ctx.platform).map((d) => statIdentitySync(d, false)),
+          guards,
+          options.allowDotfiles,
+          ctx.platform,
         );
       }
+      if (rule) throw refuse(dir, rule);
       if (!roots.some((r) => r.real === real)) roots.push({ configured, real });
     }
   }
 
   if (options.downloadDir !== null) {
-    const rule = isForbiddenRoot(
-      options.downloadDir,
-      { ...ctx, homeReal: undefined },
-      options.allowDotfiles,
-    );
+    const rule =
+      networkPathRule(options.downloadDir, ctx.platform) ??
+      isForbiddenRoot(
+        options.downloadDir,
+        { ...ctx, homeReal: undefined },
+        options.allowDotfiles,
+      );
     if (rule) {
       throw new ConfigError(
         `Download folder "${options.downloadDir}" refused: ${rule}. ` +
