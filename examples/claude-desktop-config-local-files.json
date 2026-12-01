@@ -1,0 +1,20 @@
+{
+  "_comment_1": "Same as claude-desktop-config.json, plus local files. AGENTFY_ALLOW_DIRS lists the",
+  "_comment_2": "folders the bridge may upload FROM (separated by ':' on macOS/Linux, ';' on Windows);",
+  "_comment_3": "nothing else on this computer can be read. Allow a dedicated folder, never your home",
+  "_comment_4": "folder. AGENTFY_DOWNLOAD_DIR is where downloads are saved (default ~/Downloads/agentfy-mcp).",
+  "_comment_5": "AGENTFY_CONFIRM_UPLOADS=always refuses uploads when the client cannot ask you first.",
+  "mcpServers": {
+    "agentfy": {
+      "command": "npx",
+      "args": ["-y", "agentfy-mcp-server"],
+      "env": {
+        "DASHBOARD_URL": "https://app.agentfy.io",
+        "DASHBOARD_API_KEY": "your-key-from-the-dashboard",
+        "AGENTFY_ALLOW_DIRS": "/Users/you/agentfy-share",
+        "AGENTFY_DOWNLOAD_DIR": "/Users/you/Downloads/agentfy-mcp",
+        "AGENTFY_CONFIRM_UPLOADS": "auto"
+      }
+    }
+  }
+}
